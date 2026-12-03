@@ -16,6 +16,8 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     reportCompressedSize: true,
+    // The CodeMirror chunk (~510 kB) is loaded lazily when the code panel opens.
+    chunkSizeWarningLimit: 600,
   },
   worker: { format: "es" },
 });

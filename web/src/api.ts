@@ -2,6 +2,8 @@
 // `?token=`; it is kept in sessionStorage (per tab, per origin, and the port
 // changes every run) and stripped from the address bar.
 import type { FileDiff } from "./generated/FileDiff";
+import type { OpenRequest } from "./generated/OpenRequest";
+import type { OpenResult } from "./generated/OpenResult";
 import type { PrSnapshot } from "./generated/PrSnapshot";
 import type { Side } from "./generated/Side";
 import type { SourceText } from "./generated/SourceText";
@@ -41,9 +43,11 @@ export class ApiError extends Error {
   }
 }
 
-async function get<T>(path: string): Promise<T> {
+async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const t = token();
-  const res = await fetch(path, { headers: t ? { [HEADER]: t } : {} });
+  const headers = new Headers(init.headers);
+  if (t) headers.set(HEADER, t);
+  const res = await fetch(path, { ...init, headers });
   if (!res.ok) {
     const text = await res.text();
     const hint =
@@ -55,6 +59,8 @@ async function get<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+const get = <T>(path: string) => call<T>(path);
+
 export const loadGraph = () => get<PrSnapshot>("/api/graph");
 
 export const loadSource = (path: string, side: Side) =>
@@ -62,3 +68,10 @@ export const loadSource = (path: string, side: Side) =>
 
 export const loadDiff = (path: string) =>
   get<FileDiff>(`/api/diff?path=${encodeURIComponent(path)}`);
+
+export const openInEditor = (req: OpenRequest) =>
+  call<OpenResult>("/api/open", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(req),
+  });
