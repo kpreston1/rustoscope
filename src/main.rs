@@ -174,7 +174,12 @@ fn summarize(s: &PrSnapshot) {
         severity(Severity::Medium),
         severity(Severity::Low),
     );
-    for signal in &s.signals {
+    // Signals are sorted most severe first; the UI lists all of them.
+    const SHOWN: usize = 10;
+    for signal in s.signals.iter().take(SHOWN) {
         eprintln!("  [{:?}] {}", signal.severity, signal.message);
+    }
+    if s.signals.len() > SHOWN {
+        eprintln!("  ... and {} more in the UI", s.signals.len() - SHOWN);
     }
 }
