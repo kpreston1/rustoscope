@@ -18,6 +18,7 @@ rustoscope serve --repo <path>        # defaults to the current git repo
 rustoscope serve <pr> --exclude '*_test.go'   # hide matching files (repeatable)
 rustoscope serve <pr> --no-tests      # hide test files for all supported languages
 rustoscope serve <pr> --editor 'zed {file}:{line}'   # or RUSTOSCOPE_EDITOR
+rustoscope serve <pr> --data-dir PATH # where review marks are saved (or RUSTOSCOPE_DATA_DIR)
 rustoscope load <pr>                  # print the graph as JSON instead of serving
 ```
 
@@ -232,3 +233,15 @@ The server binds `127.0.0.1` on a random port. Each run creates a 128-bit token,
 - **Keyboard.** Shortcuts live in `Review.svelte`'s window `keydown` handler and are ignored while typing in an input or the editor. The `j`/`k` order is signals first, then changed declarations by file and line.
 - **Browser checks.** The in-app browser's screenshots can lag behind the page; check state with `javascript_tool` (DOM queries, dispatching `keydown` on `document.body`) rather than trusting a screenshot.
 - **Type checks.** `tsc` checks `.ts` files only. `.svelte` files are compiled by Vite; there is no svelte-check (not an approved dependency).
+
+### Review marks (`src/review.rs`)
+
+- **Storage.** Saved per PR at `<data dir>/reviews/<owner>/<repo>/<number>.json`, by node id. The data dir defaults to the platform data folder from `directories` (`~/Library/Application Support/rustoscope` on macOS). Writes go to a temp file and are renamed into place. An unreadable file is moved to `.json.bad` rather than overwritten.
+- **Staleness without history.** A mark stores a fingerprint of the change (state plus base and head signature and body hash). When a later push edits the declaration, the fingerprint differs and the mark comes back as `stale`; no old commits are needed. A rebase that changes the base side also marks it stale, on purpose: the diff the reviewer approved is different.
+- **Ids.** Node ids hash scope, qualified name, kind and ordinal, so they survive pushes. A rename gives a new id and an unmarked node.
+- **Old marks.** Marks for nodes that leave the graph are kept in the file, in case a later push brings the node back; `/api/review` only returns marks for nodes in the graph.
+- **UI.**
+  - `r` marks the selection and jumps to the next unreviewed node.
+  - `j`/`k` skip reviewed nodes until every node is reviewed.
+  - The rail shows progress over the same set `j`/`k` walk: signals plus changed declarations, excluding fields and context callers.
+- **Tests.** Pass `ServeOptions { data_dir: Some(tempdir), .. }`. `ServeOptions::default()` keeps marks in memory.
