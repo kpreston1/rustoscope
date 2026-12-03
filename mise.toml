@@ -38,6 +38,11 @@ run = "cargo clippy --all-targets -- -D warnings"
 description = "Run all tests (pass a filter after --)"
 run = "cargo test"
 
+[tasks.snapshots]
+description = "Rewrite insta snapshots from current output; review them with git diff"
+env = { INSTA_UPDATE = "always" }
+run = "cargo test"
+
 [tasks.check]
 description = "Everything CI checks: format, lint, tests"
 run = [

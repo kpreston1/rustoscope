@@ -5,7 +5,7 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use rustoscope::fetch::gh::PrRef;
 use rustoscope::filter::{PathFilter, TEST_PATTERNS};
-use rustoscope::model::NodeState;
+use rustoscope::model::{NodeState, Severity};
 use rustoscope::pipeline::{LoadOptions, load_pr};
 
 #[derive(Parser)]
@@ -83,10 +83,18 @@ fn serve(args: ServeArgs) -> Result<()> {
         0 => String::new(),
         n => format!(", {n} excluded"),
     };
-    let count = |state: NodeState| s.nodes.iter().filter(|n| n.state == state).count();
+    let count = |state: NodeState| {
+        s.nodes
+            .iter()
+            .filter(|n| !n.context && n.state == state)
+            .count()
+    };
+    let severity = |sev: Severity| s.signals.iter().filter(|g| g.severity == sev).count();
     eprintln!(
         "rustoscope: loaded PR #{} ({} files, +{} -{}{excluded}) in {} ms.\n\
          declarations: {} added, {} removed, {} modified, {} unchanged (parse {} ms).\n\
+         calls: {} edges, {} callers in {} unchanged files (scan {} ms, resolve {} ms).\n\
+         signals: {} high, {} medium, {} low.\n\
          The review UI is not built yet; printed the PR summary as JSON.",
         s.pr.number,
         s.files.len(),
@@ -98,6 +106,17 @@ fn serve(args: ServeArgs) -> Result<()> {
         count(NodeState::Modified),
         count(NodeState::Unchanged),
         s.stats.parse_ms,
+        s.edges.len(),
+        s.nodes.iter().filter(|n| n.context).count(),
+        s.stats.context_files,
+        s.stats.scan_ms,
+        s.stats.resolve_ms,
+        severity(Severity::High),
+        severity(Severity::Medium),
+        severity(Severity::Low),
     );
+    for signal in &s.signals {
+        eprintln!("  [{:?}] {}", signal.severity, signal.message);
+    }
     Ok(())
 }

@@ -14,6 +14,16 @@
 //!
 //! If one node matches several patterns, the most specific kind wins
 //! (`type_alias` loses to everything else).
+//!
+//! `calls.scm`: `@call` marks a call (or JSX element), `@callee` the called
+//! name, and optional `@receiver` whatever qualifies it (`pkg` in
+//! `pkg.F()`, `self` in `self.f()`). Use `@receiver.path` instead when the
+//! qualifier is syntactically a path, never a value (`a::B` in `a::B::new()`).
+//!
+//! `imports.scm`: `@import.named` binds one imported name (`@name`, or the
+//! local `@alias` when there is no `@name`) from module `@source`, optionally
+//! renamed to `@alias`. `@import.namespace` binds a whole module (`@source`)
+//! to a local name (`@alias`, or the last path segment of `@source`).
 
 mod go;
 mod javascript;
@@ -63,6 +73,42 @@ pub trait LanguageSupport: Send + Sync {
     /// True if this declaration is test-only code that should be skipped
     /// when tests are excluded (e.g. Rust `#[cfg(test)] mod tests`).
     fn is_test_scope(&self, _decl: Node<'_>, _source: &[u8]) -> bool {
+        false
+    }
+
+    /// Languages that can call each other's declarations share a family
+    /// (TypeScript, TSX and JavaScript); calls never resolve across families.
+    fn family(&self) -> &'static str;
+
+    /// Compiled `calls.scm`.
+    fn call_query(&self) -> &Query;
+
+    /// Compiled `imports.scm`.
+    fn import_query(&self) -> &Query;
+
+    /// The name a method body uses for its own receiver: `self`, `this`, or
+    /// the Go receiver variable. `None` for plain functions.
+    fn self_name(&self, _decl: Node<'_>, _source: &[u8]) -> Option<String> {
+        None
+    }
+
+    /// Whether `hint` (an import source or a call's path qualifier, as
+    /// written in file `from`) names the module that declares `qualified`
+    /// in file `candidate`.
+    /// `inline_module` is the module part of the candidate's qualified name
+    /// (Rust `mod api { ... }`, TS `namespace Util`), possibly empty.
+    fn module_matches(&self, hint: &str, from: &str, candidate: &str, inline_module: &str) -> bool;
+
+    /// True if a type's methods must live in the type's own scope (Go: a
+    /// method is declared in its type's package). Rust `impl` blocks and TS
+    /// classes have no such rule across files.
+    fn container_scoped(&self) -> bool {
+        false
+    }
+
+    /// Declarations called by the runtime or a test framework rather than by
+    /// code in the repo (`main`, Go `TestXxx`, Rust `#[test]` functions).
+    fn is_entrypoint(&self, _decl: Node<'_>, _name: &str, _source: &[u8]) -> bool {
         false
     }
 }
@@ -120,11 +166,23 @@ mod tests {
     #[test]
     fn all_queries_compile() {
         for lang in all() {
+            let id = lang.id();
             let query = lang.decl_query();
             assert!(
                 query.capture_index_for_name("name").is_some(),
-                "{:?} query has no @name capture",
-                lang.id()
+                "{id:?} decls query has no @name capture"
+            );
+            let calls = lang.call_query();
+            for capture in ["call", "callee"] {
+                assert!(
+                    calls.capture_index_for_name(capture).is_some(),
+                    "{id:?} calls query has no @{capture} capture"
+                );
+            }
+            let imports = lang.import_query();
+            assert!(
+                imports.capture_index_for_name("source").is_some(),
+                "{id:?} imports query has no @source capture"
             );
         }
     }

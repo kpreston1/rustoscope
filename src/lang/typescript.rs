@@ -6,6 +6,66 @@ use super::{LanguageSupport, compile};
 use crate::model::LangId;
 
 const QUERY: &str = include_str!("../../queries/typescript/decls.scm");
+const CALLS: &str = include_str!("../../queries/typescript/calls.scm");
+pub(super) const JSX_CALLS: &str = concat!(
+    include_str!("../../queries/typescript/calls.scm"),
+    include_str!("../../queries/typescript/jsx_calls.scm"),
+);
+pub(super) const IMPORTS: &str = include_str!("../../queries/typescript/imports.scm");
+
+/// Methods and class fields see their class as `this`.
+pub(super) fn this_name(decl: Node<'_>) -> Option<String> {
+    matches!(
+        decl.kind(),
+        "method_definition" | "public_field_definition" | "field_definition"
+    )
+    .then(|| "this".to_owned())
+}
+
+const EXTENSIONS: [&str; 9] = [
+    ".d.ts", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+];
+
+fn strip_extension(path: &str) -> &str {
+    EXTENSIONS
+        .iter()
+        .find_map(|ext| path.strip_suffix(ext))
+        .unwrap_or(path)
+}
+
+/// Joins a relative import onto the importing file's directory, resolving
+/// `.` and `..`.
+fn join_relative(from: &str, rel: &str) -> String {
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            seg => parts.push(seg),
+        }
+    }
+    parts.join("/")
+}
+
+/// `./api` (relative to `from`), `./api.js`, `./api/index`, and path
+/// aliases such as `@/lib/api` (matched by suffix).
+pub(super) fn module_matches(hint: &str, from: &str, candidate: &str) -> bool {
+    let stem = strip_extension(candidate);
+    let stem = stem.strip_suffix("/index").unwrap_or(stem);
+    let hint = strip_extension(hint);
+    if hint.starts_with("./") || hint.starts_with("../") || hint == "." || hint == ".." {
+        let target = join_relative(from, hint);
+        return stem == target || stem == target.strip_suffix("/index").unwrap_or(&target);
+    }
+    let rest = hint
+        .strip_prefix("@/")
+        .or_else(|| hint.strip_prefix("~/"))
+        .unwrap_or(hint);
+    !rest.is_empty() && (stem == rest || stem.ends_with(&format!("/{rest}")))
+}
 
 /// `const f = () => {}` / `let f = function () {}`: the function is the
 /// value of the first declarator.
@@ -50,6 +110,44 @@ impl LanguageSupport for TypeScript {
     fn function_node<'t>(&self, decl: Node<'t>) -> Node<'t> {
         variable_function(decl)
     }
+
+    fn family(&self) -> &'static str {
+        "js"
+    }
+
+    fn call_query(&self) -> &Query {
+        static CELL: OnceLock<Query> = OnceLock::new();
+        compile(
+            &CELL,
+            self.language(),
+            CALLS,
+            "typescript/calls.scm (typescript)",
+        )
+    }
+
+    fn import_query(&self) -> &Query {
+        static CELL: OnceLock<Query> = OnceLock::new();
+        compile(
+            &CELL,
+            self.language(),
+            IMPORTS,
+            "typescript/imports.scm (typescript)",
+        )
+    }
+
+    fn self_name(&self, decl: Node<'_>, _source: &[u8]) -> Option<String> {
+        this_name(decl)
+    }
+
+    fn module_matches(
+        &self,
+        hint: &str,
+        from: &str,
+        candidate: &str,
+        _inline_module: &str,
+    ) -> bool {
+        module_matches(hint, from, candidate)
+    }
 }
 
 /// TSX uses its own grammar but the same query file.
@@ -80,5 +178,43 @@ impl LanguageSupport for Tsx {
 
     fn function_node<'t>(&self, decl: Node<'t>) -> Node<'t> {
         variable_function(decl)
+    }
+
+    fn family(&self) -> &'static str {
+        "js"
+    }
+
+    fn call_query(&self) -> &Query {
+        static CELL: OnceLock<Query> = OnceLock::new();
+        compile(
+            &CELL,
+            self.language(),
+            JSX_CALLS,
+            "typescript/calls.scm (tsx)",
+        )
+    }
+
+    fn import_query(&self) -> &Query {
+        static CELL: OnceLock<Query> = OnceLock::new();
+        compile(
+            &CELL,
+            self.language(),
+            IMPORTS,
+            "typescript/imports.scm (tsx)",
+        )
+    }
+
+    fn self_name(&self, decl: Node<'_>, _source: &[u8]) -> Option<String> {
+        this_name(decl)
+    }
+
+    fn module_matches(
+        &self,
+        hint: &str,
+        from: &str,
+        candidate: &str,
+        _inline_module: &str,
+    ) -> bool {
+        module_matches(hint, from, candidate)
     }
 }

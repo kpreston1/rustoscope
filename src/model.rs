@@ -1,7 +1,7 @@
 //! Types shared between the pipeline, the JSON API and (later) the frontend.
 //!
-//! PR metadata, changed files, diff hunks and declaration nodes. Edges and
-//! review signals arrive with milestone (c).
+//! PR metadata, changed files, diff hunks, declaration nodes, call edges and
+//! review signals.
 
 use serde::{Deserialize, Serialize};
 
@@ -143,6 +143,90 @@ pub struct Node {
     pub head: Option<DeclSpan>,
     pub lines_added: u32,
     pub lines_removed: u32,
+    /// True for declarations in files the PR does not change. They are in
+    /// the graph only because they call changed code.
+    pub context: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Side {
+    Base,
+    Head,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EdgeState {
+    /// The call exists only on the head side.
+    Added,
+    /// The call exists only on the base side.
+    Removed,
+    Unchanged,
+}
+
+/// How sure the resolver is that a call goes to this target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Confidence {
+    /// Same scope, the caller's own type (`self`/`this`/receiver), an
+    /// explicit import, or a `Type::method` path.
+    Resolved,
+    /// A guess: the only declaration in the repo with this name. Shown as
+    /// "inferred" in the UI.
+    Inferred,
+}
+
+/// One place a call is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallSite {
+    pub side: Side,
+    pub path: String,
+    /// 1-based.
+    pub line: u32,
+    /// Name used at the call site (differs from the target's head name when
+    /// the target was renamed and the caller was not updated).
+    pub callee: String,
+    /// The call-site line was added (head) or removed (base) by this PR.
+    pub line_changed: bool,
+}
+
+/// `from` calls `to`. Only calls into declarations of changed files are
+/// kept; calls from changed code into unchanged files are not edges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edge {
+    /// Stable: derived from `from` and `to`.
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub state: EdgeState,
+    /// The weakest confidence of its call sites.
+    pub confidence: Confidence,
+    pub call_sites: Vec<CallSite>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SignalKind {
+    /// Removed (or renamed) but head code still calls it by its old name.
+    RemovedButCalled,
+    /// New function or method that nothing in the repo mentions.
+    AddedButUnused,
+    /// Signature or return type changed and it has callers.
+    ContractChange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Severity {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signal {
+    pub kind: SignalKind,
+    pub severity: Severity,
+    pub node: String,
+    /// Edges that explain the signal (e.g. the remaining callers).
+    pub edges: Vec<String>,
+    pub message: String,
 }
 
 /// A changed file left out of review by an exclude pattern. Not read or diffed.
@@ -185,13 +269,18 @@ pub struct LoadStats {
     pub metadata_ms: u64,
     pub fetch_ms: u64,
     pub diff_ms: u64,
-    /// Tree-sitter parsing and declaration extraction.
+    /// Tree-sitter parsing and declaration extraction of changed files.
     pub parse_ms: u64,
+    /// Finding and parsing unchanged files that mention changed names.
+    pub scan_ms: u64,
+    /// Unchanged files parsed to find callers.
+    pub context_files: u32,
+    /// Call resolution and signals.
+    pub resolve_ms: u64,
     pub total_ms: u64,
 }
 
-/// Everything known about a PR after milestone (a): metadata plus the list of
-/// changed files with line counts.
+/// Everything known about a loaded PR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrSnapshot {
     pub pr: PrInfo,
@@ -202,5 +291,8 @@ pub struct PrSnapshot {
     pub exclude_patterns: Vec<String>,
     /// Declarations in the changed files, with their change state.
     pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    /// Review signals, most severe first.
+    pub signals: Vec<Signal>,
     pub stats: LoadStats,
 }

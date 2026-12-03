@@ -1,6 +1,7 @@
 //! The `git` operations Rustoscope needs. Contents are read from the object
 //! database; the user's working tree is never touched.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -89,6 +90,65 @@ impl Git {
             ])
             .with_context(|| format!("listing files changed between {base} and {head}"))?;
         parse_raw_diff(&out)
+    }
+
+    /// Paths at `commit` containing any of `words` as a whole word, limited
+    /// to `pathspecs`. Reads the object database, not the working tree.
+    pub fn grep_files(
+        &self,
+        commit: &str,
+        words: &[&str],
+        pathspecs: &[String],
+    ) -> Result<Vec<String>> {
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["grep", "-l", "-z", "-w", "-F", "-I", "--no-color"];
+        for word in words {
+            args.extend(["-e", word]);
+        }
+        args.extend([commit, "--"]);
+        args.extend(pathspecs.iter().map(String::as_str));
+        let out = match self.run(&args) {
+            Ok(out) => out,
+            // Exit status 1 with no stderr means "no matches".
+            Err(CmdError::Failed { status, stderr, .. })
+                if status.code() == Some(1) && stderr.is_empty() =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e).context("searching the repo for callers"),
+        };
+        let prefix = format!("{commit}:");
+        Ok(out
+            .split(|b| *b == 0)
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                let line = String::from_utf8_lossy(t);
+                line.strip_prefix(&prefix).unwrap_or(&line).to_owned()
+            })
+            .collect())
+    }
+
+    /// Path -> blob id for every file at `commit`.
+    pub fn blobs_at(&self, commit: &str) -> Result<HashMap<String, String>> {
+        let out = self
+            .run(&["ls-tree", "-r", "-z", "--full-tree", commit])
+            .with_context(|| format!("listing files at {commit}"))?;
+        let mut blobs = HashMap::new();
+        for entry in out.split(|b| *b == 0).filter(|t| !t.is_empty()) {
+            let entry = String::from_utf8_lossy(entry);
+            // `<mode> SP <type> SP <oid> TAB <path>`
+            let Some((meta, path)) = entry.split_once('\t') else {
+                continue;
+            };
+            let mut meta = meta.split(' ');
+            if let (Some(_mode), Some("blob"), Some(oid)) = (meta.next(), meta.next(), meta.next())
+            {
+                blobs.insert(path.to_owned(), oid.to_owned());
+            }
+        }
+        Ok(blobs)
     }
 }
 

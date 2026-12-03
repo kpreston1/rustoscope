@@ -1,6 +1,6 @@
-//! Declaration extraction: parse one file with tree-sitter and list the
-//! functions, methods, types and fields it declares, with the facts needed to
-//! tell how a declaration changed (signature, return type, body hash).
+//! Parse one file with tree-sitter and list the functions, methods, types and
+//! fields it declares (with the facts needed to tell how a declaration
+//! changed), the calls each declaration makes, and the file's imports.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -36,6 +36,55 @@ pub struct RawDecl {
     /// Hash of the whitespace-normalised body without member declarations;
     /// empty when there is no body.
     pub body_hash: String,
+    /// How the body refers to its own receiver (`self`, `this`, Go `s`).
+    pub self_name: Option<String>,
+    /// Run by the runtime or a test framework (see
+    /// `LanguageSupport::is_entrypoint`), so it needs no callers.
+    pub entrypoint: bool,
+}
+
+/// A call written inside a declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawCall {
+    pub callee: String,
+    /// What qualifies the callee, whitespace collapsed: `pkg`, `self`,
+    /// `a::B`, `this.store`.
+    pub receiver: Option<String>,
+    /// The receiver is a path (`a::B::f()`), never a value.
+    pub receiver_is_path: bool,
+    /// 1-based line of the callee name.
+    pub line: u32,
+    /// Index of the innermost declaration containing the call.
+    pub caller: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportKind {
+    /// One name from a module.
+    Named,
+    /// A whole module bound to a local name.
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawImport {
+    pub kind: ImportKind,
+    /// Name visible in this file.
+    pub local: String,
+    /// Name in the source module (same as `local` unless renamed; the
+    /// module's last segment for namespaces).
+    pub name: String,
+    /// Module as written, quotes removed: `./api`, `crate::fetch`,
+    /// `github.com/org/repo/store`.
+    pub source: String,
+}
+
+/// Everything extracted from one file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extracted {
+    pub decls: Vec<RawDecl>,
+    pub calls: Vec<RawCall>,
+    pub imports: Vec<RawImport>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,12 +169,32 @@ fn text_without(source: &str, start: usize, end: usize, holes: &[(usize, usize)]
     out
 }
 
-/// Parses `source` and returns its declarations in source order.
+/// Package name a namespace import binds by default: the last segment of
+/// the module path, ignoring Go major-version suffixes (`.../v2`, `yaml.v3`).
+fn default_namespace(source: &str) -> String {
+    let mut segs: Vec<&str> = source.split(['/', ':']).filter(|s| !s.is_empty()).collect();
+    let is_version = |s: &str| {
+        s.strip_prefix('v')
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    if segs.len() > 1 && segs.last().is_some_and(|s| is_version(s)) {
+        segs.pop();
+    }
+    let last = segs.last().copied().unwrap_or(source);
+    match last.rsplit_once('.') {
+        Some((name, version)) if is_version(version) => name.to_owned(),
+        _ => last.to_owned(),
+    }
+}
+
+/// Parses `source` and returns its declarations in source order, their
+/// calls, and the file's imports.
 ///
-/// Declarations nested inside function bodies are skipped. With
-/// `skip_tests`, test-only scopes (see `LanguageSupport::is_test_scope`) are
-/// skipped too.
-pub fn extract(lang: &dyn LanguageSupport, source: &str, skip_tests: bool) -> Result<Vec<RawDecl>> {
+/// Declarations nested inside function bodies are skipped; their calls
+/// count as calls of the enclosing declaration. With `skip_tests`,
+/// test-only scopes (see `LanguageSupport::is_test_scope`) and their calls
+/// are skipped too.
+pub fn extract(lang: &dyn LanguageSupport, source: &str, skip_tests: bool) -> Result<Extracted> {
     let mut parser = Parser::new();
     parser
         .set_language(lang.language())
@@ -196,6 +265,7 @@ pub fn extract(lang: &dyn LanguageSupport, source: &str, skip_tests: bool) -> Re
     }
     let mut resolved: Vec<Resolved> = Vec::with_capacity(candidates.len());
     let mut holes: Vec<Vec<(usize, usize)>> = vec![Vec::new(); candidates.len()];
+    let mut test_scopes: Vec<(usize, usize)> = Vec::new();
     for c in &candidates {
         let mut parent = None;
         let mut ancestor = c.node.parent();
@@ -207,8 +277,11 @@ pub fn extract(lang: &dyn LanguageSupport, source: &str, skip_tests: bool) -> Re
             ancestor = n.parent();
         }
         let parent_info = parent.map(|j| &resolved[j]);
-        let dropped = parent_info.is_some_and(|p| p.dropped || is_function(p.kind))
-            || (skip_tests && lang.is_test_scope(c.node, bytes));
+        let test_scope = skip_tests && lang.is_test_scope(c.node, bytes);
+        if test_scope {
+            test_scopes.push((c.node.start_byte(), c.node.end_byte()));
+        }
+        let dropped = parent_info.is_some_and(|p| p.dropped || is_function(p.kind)) || test_scope;
         let container = parent_info
             .map(|p| p.qualified.clone())
             .or_else(|| c.receiver.clone());
@@ -304,9 +377,132 @@ pub fn extract(lang: &dyn LanguageSupport, source: &str, skip_tests: bool) -> Re
             } else {
                 hash(&body)
             },
+            self_name: lang.self_name(node, bytes),
+            entrypoint: lang.is_entrypoint(node, &c.name, bytes),
         });
     }
-    Ok(decls)
+
+    let calls = calls(lang, &tree, source, &decls, &test_scopes);
+    let imports = imports(lang, &tree, source);
+    Ok(Extracted {
+        decls,
+        calls,
+        imports,
+    })
+}
+
+/// Index of the innermost declaration (in source order, outer first)
+/// spanning `start..end`.
+fn enclosing(decls: &[RawDecl], start: usize, end: usize) -> Option<usize> {
+    let (start, end) = (to_u32(start), to_u32(end));
+    let after = decls.partition_point(|d| d.start_byte <= start);
+    (0..after)
+        .rev()
+        .find(|&i| decls[i].end_byte >= end && decls[i].start_byte <= start)
+}
+
+fn calls(
+    lang: &dyn LanguageSupport,
+    tree: &tree_sitter::Tree,
+    source: &str,
+    decls: &[RawDecl],
+    test_scopes: &[(usize, usize)],
+) -> Vec<RawCall> {
+    let query = lang.call_query();
+    let names = query.capture_names();
+    let text = |n: Node<'_>| source.get(n.byte_range()).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
+    while let Some(m) = matches.next() {
+        let (mut call, mut callee, mut receiver, mut is_path) = (None, None, None, false);
+        for cap in m.captures() {
+            match names[cap.index as usize] {
+                "call" => call = Some(cap.node),
+                "callee" => callee = Some(cap.node),
+                "receiver" => receiver = Some(cap.node),
+                "receiver.path" => {
+                    receiver = Some(cap.node);
+                    is_path = true;
+                }
+                _ => {}
+            }
+        }
+        let (Some(call), Some(callee)) = (call, callee) else {
+            continue;
+        };
+        let (start, end) = (call.start_byte(), call.end_byte());
+        if test_scopes.iter().any(|&(s, e)| start >= s && end <= e) {
+            continue;
+        }
+        // Calls outside any declaration (top-level statements) have no
+        // caller node and are not tracked.
+        let Some(caller) = enclosing(decls, start, end) else {
+            continue;
+        };
+        out.push(RawCall {
+            callee: text(callee).to_owned(),
+            receiver: receiver.map(|r| normalize(text(r))),
+            receiver_is_path: is_path,
+            line: to_u32(callee.start_position().row + 1),
+            caller,
+        });
+    }
+    out
+}
+
+fn imports(lang: &dyn LanguageSupport, tree: &tree_sitter::Tree, source: &str) -> Vec<RawImport> {
+    let query = lang.import_query();
+    let names = query.capture_names();
+    let text = |n: Node<'_>| {
+        source
+            .get(n.byte_range())
+            .unwrap_or_default()
+            .trim_matches(['"', '\'', '`'])
+            .to_owned()
+    };
+    let mut out = Vec::new();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
+    while let Some(m) = matches.next() {
+        let (mut kind, mut src, mut name, mut alias) = (None, None, None, None);
+        for cap in m.captures() {
+            match names[cap.index as usize] {
+                "import.named" => kind = Some(ImportKind::Named),
+                "import.namespace" => kind = Some(ImportKind::Namespace),
+                "source" => src = Some(text(cap.node)),
+                "name" => name = Some(text(cap.node)),
+                "alias" => alias = Some(text(cap.node)),
+                _ => {}
+            }
+        }
+        let (Some(kind), Some(source)) = (kind, src) else {
+            continue;
+        };
+        let (local, name) = match kind {
+            ImportKind::Named => match (name, alias) {
+                (Some(name), Some(alias)) => (alias, name),
+                (Some(name), None) => (name.clone(), name),
+                (None, Some(alias)) => (alias.clone(), alias),
+                (None, None) => continue,
+            },
+            ImportKind::Namespace => {
+                let name = default_namespace(&source);
+                (alias.unwrap_or_else(|| name.clone()), name)
+            }
+        };
+        // Go `_` and `.` imports bind nothing callable by name.
+        if matches!(local.as_str(), "_" | ".") {
+            continue;
+        }
+        out.push(RawImport {
+            kind,
+            local,
+            name,
+            source,
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -318,6 +514,7 @@ mod tests {
     fn names(lang: LangId, source: &str) -> Vec<(DeclKind, String)> {
         extract(by_id(lang), source, false)
             .unwrap()
+            .decls
             .into_iter()
             .map(|d| (d.kind, d.qualified_name))
             .collect()
@@ -326,6 +523,7 @@ mod tests {
     fn one(lang: LangId, source: &str, qualified: &str) -> RawDecl {
         extract(by_id(lang), source, false)
             .unwrap()
+            .decls
             .into_iter()
             .find(|d| d.qualified_name == qualified)
             .unwrap_or_else(|| panic!("{qualified} not found"))
@@ -522,7 +720,7 @@ mod tests { #[test] fn it_works() {} }
 
     #[test]
     fn rust_test_modules_skipped_when_asked() {
-        let decls = extract(by_id(LangId::Rust), RS, true).unwrap();
+        let decls = extract(by_id(LangId::Rust), RS, true).unwrap().decls;
         assert!(
             decls
                 .iter()
@@ -538,6 +736,182 @@ mod tests { #[test] fn it_works() {} }
         assert!(
             got.contains(&(DeclKind::Function, "A".to_owned())),
             "{got:?}"
+        );
+    }
+
+    fn calls(lang: LangId, source: &str) -> Vec<(String, String, Option<String>, bool, u32)> {
+        let facts = extract(by_id(lang), source, false).unwrap();
+        facts
+            .calls
+            .iter()
+            .map(|c| {
+                (
+                    facts.decls[c.caller].qualified_name.clone(),
+                    c.callee.clone(),
+                    c.receiver.clone(),
+                    c.receiver_is_path,
+                    c.line,
+                )
+            })
+            .collect()
+    }
+
+    fn imports(lang: LangId, source: &str) -> Vec<(ImportKind, String, String, String)> {
+        extract(by_id(lang), source, false)
+            .unwrap()
+            .imports
+            .into_iter()
+            .map(|i| (i.kind, i.local, i.name, i.source))
+            .collect()
+    }
+
+    fn call(
+        caller: &str,
+        callee: &str,
+        receiver: Option<&str>,
+        path: bool,
+        line: u32,
+    ) -> (String, String, Option<String>, bool, u32) {
+        (
+            caller.into(),
+            callee.into(),
+            receiver.map(Into::into),
+            path,
+            line,
+        )
+    }
+
+    #[test]
+    fn go_calls_and_imports() {
+        let src = "package api\n\nimport (\n\t\"fmt\"\n\tst \"github.com/org/repo/store\"\n\t\"gopkg.in/yaml.v3\"\n\t\"github.com/org/repo/v2\"\n\t_ \"embed\"\n)\n\nfunc (h *H) Serve() {\n\tdone := func() { fmt.Println() }\n\th.store.Get(st.Key())\n\tdone()\n}\n\nvar x = setup()\n";
+        assert_eq!(
+            calls(LangId::Go, src),
+            [
+                call("H.Serve", "Println", Some("fmt"), false, 12),
+                call("H.Serve", "Get", Some("h.store"), false, 13),
+                call("H.Serve", "Key", Some("st"), false, 13),
+                call("H.Serve", "done", None, false, 14),
+            ],
+            "calls in closures count for the enclosing method; top-level calls are skipped"
+        );
+        let facts = extract(by_id(LangId::Go), src, false).unwrap();
+        assert_eq!(facts.decls[0].self_name.as_deref(), Some("h"));
+        use ImportKind::Namespace;
+        let ns = |local: &str, name: &str, source: &str| {
+            (
+                Namespace,
+                local.to_owned(),
+                name.to_owned(),
+                source.to_owned(),
+            )
+        };
+        assert_eq!(
+            imports(LangId::Go, src),
+            [
+                ns("fmt", "fmt", "fmt"),
+                ns("st", "store", "github.com/org/repo/store"),
+                ns("yaml", "yaml", "gopkg.in/yaml.v3"),
+                ns("repo", "repo", "github.com/org/repo/v2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn typescript_calls_and_imports() {
+        let src = "import Panel, { open, close as shut } from './panel';\nimport * as api from \"../api\";\nclass A {\n  run() { this.go(); api.get(); new Panel(); }\n}\nexport const f = () => shut();\n";
+        assert_eq!(
+            calls(LangId::TypeScript, src),
+            [
+                call("A.run", "go", Some("this"), false, 4),
+                call("A.run", "get", Some("api"), false, 4),
+                call("A.run", "Panel", None, false, 4),
+                call("f", "shut", None, false, 6),
+            ]
+        );
+        use ImportKind::*;
+        let imp = |kind, local: &str, name: &str, source: &str| {
+            (kind, local.to_owned(), name.to_owned(), source.to_owned())
+        };
+        let mut got = imports(LangId::TypeScript, src);
+        got.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(
+            got,
+            [
+                imp(Named, "Panel", "Panel", "./panel"),
+                imp(Namespace, "api", "api", "../api"),
+                imp(Named, "open", "open", "./panel"),
+                imp(Named, "shut", "close", "./panel"),
+            ]
+        );
+        let jsx = "export function App() { return <Panel title=\"x\"><Row /></Panel>; }\n";
+        let got: Vec<String> = calls(LangId::Tsx, jsx).into_iter().map(|c| c.1).collect();
+        assert_eq!(got, ["Panel", "Row"]);
+    }
+
+    #[test]
+    fn rust_calls_and_imports() {
+        let src = "use crate::fetch::{git::Git, blob as b};\nuse std::sync::Arc;\nimpl S {\n    fn go(&self) {\n        self.run();\n        Self::make();\n        Git::discover::<u8>();\n        helper();\n        b::read();\n    }\n}\n";
+        assert_eq!(
+            calls(LangId::Rust, src),
+            [
+                call("S::go", "run", Some("self"), false, 5),
+                call("S::go", "make", Some("Self"), true, 6),
+                call("S::go", "discover", Some("Git"), true, 7),
+                call("S::go", "helper", None, false, 8),
+                call("S::go", "read", Some("b"), true, 9),
+            ]
+        );
+        let facts = extract(by_id(LangId::Rust), src, false).unwrap();
+        assert_eq!(facts.decls[0].self_name.as_deref(), Some("self"));
+        use ImportKind::Named;
+        let imp = |local: &str, name: &str, source: &str| {
+            (Named, local.to_owned(), name.to_owned(), source.to_owned())
+        };
+        assert_eq!(
+            imports(LangId::Rust, src),
+            [
+                imp("b", "blob", "crate::fetch"),
+                imp("Arc", "Arc", "std::sync"),
+            ],
+            "nested paths inside a use list (`git::Git`) are not handled"
+        );
+    }
+
+    #[test]
+    fn entrypoints() {
+        let rs = "fn main() {}\n#[test]\nfn a() {}\n#[tokio::test]\n// note\nasync fn b() {}\n#[inline]\nfn c() {}\n";
+        let got: Vec<(String, bool)> = extract(by_id(LangId::Rust), rs, false)
+            .unwrap()
+            .decls
+            .into_iter()
+            .map(|d| (d.name, d.entrypoint))
+            .collect();
+        let want = [("main", true), ("a", true), ("b", true), ("c", false)];
+        assert_eq!(got, want.map(|(n, e)| (n.to_owned(), e)));
+
+        let go = "package p\nfunc TestX(t *testing.T) {}\nfunc init() {}\nfunc Run() {}\n";
+        let got: Vec<bool> = extract(by_id(LangId::Go), go, false)
+            .unwrap()
+            .decls
+            .into_iter()
+            .map(|d| d.entrypoint)
+            .collect();
+        assert_eq!(got, [true, true, false]);
+    }
+
+    #[test]
+    fn calls_in_skipped_test_modules_are_dropped() {
+        let src = "fn a() { b() }\nfn b() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { super::a() }\n}\n";
+        assert_eq!(
+            extract(by_id(LangId::Rust), src, false)
+                .unwrap()
+                .calls
+                .len(),
+            2
+        );
+        assert_eq!(
+            extract(by_id(LangId::Rust), src, true).unwrap().calls.len(),
+            1
         );
     }
 }
