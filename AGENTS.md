@@ -71,6 +71,7 @@ mise run web                 # pnpm install + typecheck + build the UI into web/
 mise run web-dev             # Vite dev server; proxies /api to `serve --port $RUSTOSCOPE_PORT`
 mise run install             # put `rustoscope` in ~/.cargo/bin
 mise run clean-refs -- PATH  # delete refs/rustoscope/* that serve created in a repo
+mise run perf                # performance budget test (release build, ignored by `cargo test`)
 ```
 
 Every change must pass `mise run check` before it is pushed. CI (`.github/workflows/ci.yml`) installs the same tools with `jdx/mise-action` and runs `mise run check` on every PR. When adding a new routine command (e.g. the web build), add a mise task for it in the same PR and list it here.
@@ -113,6 +114,14 @@ Anything else: ask first, then add it here in the same PR.
 - Cold start to graph visible on a 2,000-line, 30-file PR: under 2 seconds.
 - Parse files in parallel (rayon); cache parse results by git blob SHA.
 - Frontend: smooth 60fps pan/zoom with 500+ nodes; layout (elkjs) runs in a Web Worker; large groups collapse or virtualize.
+- `mise run perf` checks the load side on a synthetic Go PR (30 files, +1,800 -1,380, 1,392 nodes, 120 unchanged caller files). `RUSTOSCOPE_PERF_KEEP=1 mise run perf` keeps the fixture and prints a `rustoscope serve` command, for checking the UI at that size.
+
+### Measuring and keeping the budget
+
+- **Last measured (Apple Silicon, release):** load 0.22 s. In the in-app browser, graph visible 0.7 s after navigation (ELK layout 0.43 s for ~940 boxes and ~1,300 edges). Panning: p95 frame under 10 ms. Zooming out to the whole graph: about 84 fps average, with p95 around 34 ms when hundreds of nodes mount at once.
+- **Layout is the expensive part, not ELK options.** Benchmarking `elk.edgeRouting`, `thoroughness`, model order and node placement changed ELK time by under 10%. What mattered was not laying out twice: loading review marks used to rebuild the view and queue a second identical layout behind the first, so the graph showed after both (5.8 s on this fixture). `layout.ts` now reuses the last answer for an identical ELK graph and replaces the worker when a newer request supersedes a running one (ELK can't be interrupted).
+- **Benchmark ELK outside the browser.** Node 24 runs `web/src/graph.ts` directly (type stripping), so a scratch `.mts` script can import `buildView` plus `elkjs/lib/elk.bundled.js` and time variants on a saved `/api/graph` JSON. Browser workers run ELK roughly 3x slower than Node, so use Node for relative comparisons only.
+- **Frame timing in the in-app browser is unreliable** over longer runs: timers and `requestAnimationFrame` get throttled, so scripts stall or show multi-second frames. Measure short bursts and discard outliers.
 
 ## Non-goals (v1)
 
