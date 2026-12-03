@@ -42,6 +42,7 @@ src/
   review.rs          reviewed state persisted per PR
   server/            axum JSON API + embedded frontend assets
 queries/<lang>/      tree-sitter query files (decls.scm, calls.scm, imports.scm)
+tests/snapshots/     insta snapshots (whole-graph text renderings)
 web/                 Svelte 5 + Vite + TS frontend; web/src/generated holds ts-rs output
 tests/               integration tests; tests/fixtures builds tiny git repos
 ```
@@ -57,6 +58,7 @@ mise run check               # format check, lint, tests: exactly what CI runs
 mise run fmt                 # cargo fmt --all
 mise run lint                # cargo clippy --all-targets -- -D warnings
 mise run test                # cargo test (filter: mise run test -- <name>)
+mise run snapshots           # rewrite insta snapshots, then review with git diff
 mise run serve -- <pr> [--repo PATH] [--exclude GLOB] [--no-tests]
 mise run install             # put `rustoscope` in ~/.cargo/bin
 mise run clean-refs -- PATH  # delete refs/rustoscope/* that serve created in a repo
@@ -137,11 +139,17 @@ The diff is `merge-base(base_sha, head_sha)..head_sha`, matching GitHub's "Files
 ### How to add a language
 
 1. Ask before adding its `tree-sitter-<lang>` crate (dependency rule), then `cargo add` it.
-2. Write `queries/<lang>/decls.scm` using the capture conventions documented at the top of `src/lang/mod.rs` (`@decl.<kind>`, `@name`, optional `@receiver`; `impl`/`module` are transparent prefixes).
-3. Add `src/lang/<lang>.rs` implementing `LanguageSupport`. Usually only `id`, `extensions`, `language`, `decl_query` and `return_type_field`; override `scope` if declarations should match across files (Go packages), `separator` for `::`-style names, `function_node` if functions hide inside wrappers (JS `const f = () => {}`), `is_test_scope` for inline test code.
+2. Write `queries/<lang>/decls.scm`, `calls.scm` and `imports.scm` using the capture conventions documented at the top of `src/lang/mod.rs` (decls: `@decl.<kind>`, `@name`, optional `@receiver`, with `impl`/`module` as transparent prefixes; calls: `@call`, `@callee`, `@receiver` or `@receiver.path`; imports: `@import.named`/`@import.namespace`, `@source`, `@name`, `@alias`).
+3. Add `src/lang/<lang>.rs` implementing `LanguageSupport`.
+   - Required: `id`, `extensions`, `language`, `family`, the three queries, `module_matches` (does an import string name this file?), and usually `return_type_field`.
+   - Override `scope` if declarations should match across files (Go packages), `separator` for `::`-style names, `function_node` if functions hide inside wrappers (JS `const f = () => {}`), `is_test_scope` for inline test code, `self_name` for the receiver variable (`self`, `this`, Go `s`), `container_scoped` if methods must live in their type's package, and `is_entrypoint` for runtime/test-framework entry points.
 4. Register it in `src/lang/mod.rs` (`static`, `all()`, `by_id`) and add a `LangId` variant.
 5. Add its test-file globs to `filter::TEST_PATTERNS`.
-6. Tests: a unit test in `extract.rs` listing the declarations of a representative file, and a fixture test in `tests/nodes.rs` covering added/removed/modified/renamed. `lang::tests::all_queries_compile` catches query typos.
+6. Tests:
+   - Unit tests in `extract.rs` listing the declarations, calls and imports of a representative file.
+   - A unit test in `resolve.rs` for imports, receivers and paths.
+   - A fixture test in `tests/nodes.rs` covering added/removed/modified/renamed.
+   - `lang::tests::all_queries_compile` catches query typos.
 
 ### Tree-sitter gotchas
 
@@ -154,5 +162,32 @@ The diff is `merge-base(base_sha, head_sha)..head_sha`, matching GitHub's "Files
 ### How node matching works (`src/classify.rs`)
 
 Base and head declarations match on (scope, qualified name, kind, ordinal). Scope is the file path, or the package directory for Go, so a Go method moved between files of a package still matches (reason `Moved`). Unmatched pairs are then paired as `Renamed` (same scope, kind, container and an identical non-trivial body, unique on both sides), then as `Moved` (same qualified name in another file). Everything left is `Added`/`Removed`. A rename that also edits the body shows as removed + added; that's a known limit.
+
+### How call resolution works (`src/resolve.rs`)
+
+There is no type checker, so resolution is syntactic. Per call:
+- **Unqualified `f()`:** a named import, then the caller's scope.
+- **The caller's own receiver** (`self`/`this`/Go `s`/`Self::`): the caller's container.
+- **A namespace import** (`pkg.F`, `api.get`): that module, or external.
+- **`Type::f` / `ns.f`:** the qualified-name suffix.
+- **A Rust path:** module match.
+- **A method on a value** (`x.Get()`): only if exactly one method in the repo has that name.
+
+The value-method guess is `Inferred`; everything else is `Resolved`. Unresolvable calls are dropped rather than guessed.
+
+Bare calls never guess globally. In modular code, an unimported name from another file is unreachable, so a match elsewhere is almost always a local closure or variable. An earlier version did guess, and on this repo's own PR it linked a test's `let hash = |..|` closure to `extract::hash`.
+
+Gotchas:
+- **Guesses need a complete index.** "Exactly one declaration with this name" is only fair for names the whole repo was searched for. `pipeline::search_names` lists them (changed functions, methods and classes), and `git grep -w` at the head commit finds every file mentioning one; those files become context files. Unscanned names never get guessed.
+- **Callees outside changed files.** Only calls *into* changed files' declarations become edges. Calls from changed code into unchanged helpers are not shown.
+- **Calls made with the old name.** Head-side calls may use a removed or renamed declaration's old name. `Fallback` lets them resolve to the old declaration, which is how `RemovedButCalled` is detected.
+- **Unused check.** `AddedButUnused` uses an identifier scan (`Mentions`), not edges. A handler passed as a value or a JSX/export reference counts as used.
+- **Edge ids.** Context (unchanged-file) node ids hash the path (`classify::context_node_id`), so they can't collide with changed-file node ids.
+
+### Snapshot tests (insta)
+
+`tests/edges.rs` renders edges and signals as sorted text and snapshots it in `tests/snapshots/`.
+- After an intended change, run `mise run snapshots` and review the `.snap` diff with `git diff` before committing.
+- In CI (`CI` set) insta never writes snapshots, so a missing or stale one fails the build.
 
 _(Planned entries: how to regenerate TypeScript types.)_
