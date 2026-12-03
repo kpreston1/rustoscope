@@ -393,3 +393,17 @@ pub struct ReviewUpdate {
     pub nodes: Vec<String>,
     pub reviewed: bool,
 }
+
+/// Graph nodes whose code changed between an earlier commit of the PR and
+/// its head (`GET /api/since?sha=`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChangedSince {
+    pub sha: String,
+    /// False when the commit is not in the local repository, for example an
+    /// old head that was force-pushed away and garbage-collected.
+    pub available: bool,
+    /// Ids of changed-file nodes whose signature or body differs between
+    /// `sha` and the head. Everything else is unchanged since `sha`.
+    pub nodes: Vec<String>,
+}
