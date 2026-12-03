@@ -81,7 +81,8 @@ Anything else: ask first, then add it here in the same PR.
 ## Testing conventions
 
 - Fixture tests build tiny git repos in a temp dir with known base/head changes (rename, signature change, removed but still called, added but unused, contract change) and assert the resulting graph.
-- Tests never hit the network: a fake `gh` script is put first on `PATH` for tests that need PR metadata.
+- Tests never hit the network: tests pass a fake `gh` script via `LoadOptions::gh` (the CLI equivalent is `--gh` / `RUSTOSCOPE_GH`). Don't mutate `PATH` in tests; they run in parallel.
+- Shared fixture helpers live in `tests/common/mod.rs` (`PrFixture`).
 - Prefer snapshot assertions (`insta`) for whole-graph JSON, plain asserts for specific signals.
 
 ## Performance budget
@@ -98,4 +99,19 @@ Posting comments to GitHub, AI review or summaries, multi-user, a hosted version
 
 Reusable how-tos and gotchas discovered while building. Append an entry whenever something took real effort to figure out, so the next change goes faster. Format: a short heading, then the steps or the gotcha.
 
-_(No entries yet. Planned: how to add a language, how to regenerate TypeScript types, tree-sitter query gotchas, how to build a fixture repo.)_
+### How to build a fixture PR repo
+
+Use `PrFixture::new(number, base_files, |work| { /* edit the head tree */ })` from `tests/common/mod.rs`. It builds a work repo (main = base, feature = head), pushes both to a bare `origin.git` with the head as `refs/pull/N/head` (exactly how GitHub exposes PRs), and makes `clone/`, which has main but not the PR commits. Then `fixture.fake_gh(None)` gives a fake `gh` printing matching `gh pr view` JSON. Gotchas:
+- Run fixture git with `GIT_CONFIG_GLOBAL=/dev/null` and a fixed identity (the `git()` helper does this) so the developer's config (signing, hooks, default branch) can't leak in.
+- `git init --bare` must use `-b main`; with no global config the default is `master` and the clone checks out nothing.
+- Clone with `--no-local`; a plain local clone copies the whole object store, PR commits included, which hides the fetch path.
+
+### `gh` version differences
+
+`gh` 2.30 (this machine's version as of 2026-12) has no `baseRefOid` field on `gh pr view`. `Gh::pr_view` retries without it when gh reports `Unknown JSON field`, then reads `base.sha` from `gh api repos/<owner>/<repo>/pulls/<n>`. Don't fall back to the base branch tip: for merged PRs it already contains the head, so the diff comes out empty. The extra call costs about 0.5 s; upgrading `gh` removes it.
+
+### Choosing the diff base
+
+The diff is `merge-base(base_sha, head_sha)..head_sha`, matching GitHub's "Files changed" tab. `git fetch` runs only when either SHA is missing locally, so repeat opens skip the network.
+
+_(Planned entries: how to add a language, how to regenerate TypeScript types, tree-sitter query gotchas.)_
