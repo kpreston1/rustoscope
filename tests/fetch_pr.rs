@@ -16,6 +16,7 @@ fn options(fixture: &PrFixture, gh: PathBuf) -> LoadOptions {
         remote: "origin".into(),
         gh,
         exclude: PathFilter::default(),
+        skip_test_code: false,
     }
 }
 
@@ -278,6 +279,7 @@ fn not_a_git_repo_is_a_clear_error() {
         remote: "origin".into(),
         gh: "gh".into(),
         exclude: PathFilter::default(),
+        skip_test_code: false,
     })
     .unwrap_err();
     assert!(format!("{err:#}").contains("not inside a git repository"));
