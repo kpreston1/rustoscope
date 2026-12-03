@@ -1,17 +1,25 @@
-//! Loads a PR end to end: metadata from `gh`, commits from `git`, and a line
-//! diff for every changed file.
+//! Loads a PR end to end: metadata from `gh`, commits from `git`, a line
+//! diff for every changed file, and the declarations it touches.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 
+use crate::classify::{FileDecls, build_nodes};
 use crate::diff::{self, DEFAULT_CONTEXT, TextDiffResult};
+use crate::extract::{RawDecl, extract};
 use crate::fetch::blob::BlobReader;
 use crate::fetch::gh::{Gh, PrRef};
 use crate::fetch::git::Git;
 use crate::filter::PathFilter;
-use crate::model::{ChangedFile, ExcludedFile, Hunk, LoadStats, PrCommit, PrInfo, PrSnapshot};
+use crate::lang::{self, LanguageSupport};
+use crate::model::{
+    ChangedFile, ExcludedFile, Hunk, LangId, LoadStats, Node, PrCommit, PrInfo, PrSnapshot,
+};
 
 #[derive(Debug, Clone)]
 pub struct LoadOptions {
@@ -25,6 +33,8 @@ pub struct LoadOptions {
     /// Changed files matching these patterns are left out of review. They are
     /// listed in `PrSnapshot::excluded` and never read or diffed.
     pub exclude: PathFilter,
+    /// Also skip test code inside normal files (Rust `#[cfg(test)] mod`).
+    pub skip_test_code: bool,
 }
 
 /// Base and head text of one changed file plus its hunks. Binary files and
@@ -156,6 +166,7 @@ pub fn load_pr(opts: &LoadOptions) -> Result<LoadedPr> {
             binary,
             additions: result.additions,
             deletions: result.deletions,
+            lang: None,
         });
         contents.push(FileContents {
             hunks: result.hunks,
@@ -163,6 +174,10 @@ pub fn load_pr(opts: &LoadOptions) -> Result<LoadedPr> {
         });
     }
     let diff_ms = millis(t);
+
+    let t = Instant::now();
+    let nodes = extract_nodes(&mut files, &contents, opts.skip_test_code)?;
+    let parse_ms = millis(t);
 
     let pr = PrInfo {
         number: gh_pr.number,
@@ -194,14 +209,111 @@ pub fn load_pr(opts: &LoadOptions) -> Result<LoadedPr> {
             files,
             excluded,
             exclude_patterns: opts.exclude.patterns().to_vec(),
+            nodes,
             stats: LoadStats {
                 fetched,
                 metadata_ms,
                 fetch_ms,
                 diff_ms,
+                parse_ms,
                 total_ms: millis(started),
             },
         },
         files: contents,
     })
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Base,
+    Head,
+}
+
+/// Parses both sides of every supported file in parallel and classifies the
+/// declarations. Identical blobs (same language and SHA) are parsed once.
+fn extract_nodes(
+    files: &mut [ChangedFile],
+    contents: &[FileContents],
+    skip_tests: bool,
+) -> Result<Vec<Node>> {
+    let side_lang = |f: &ChangedFile, side: Side| -> Option<&'static dyn LanguageSupport> {
+        if f.binary {
+            return None;
+        }
+        match side {
+            Side::Base => lang::for_path(f.old_path.as_deref().unwrap_or(&f.path)),
+            Side::Head => lang::for_path(&f.path),
+        }
+    };
+
+    let mut jobs: HashMap<(LangId, &str), &str> = HashMap::new();
+    for (f, c) in files.iter().zip(contents) {
+        for (side, blob, text) in [
+            (Side::Base, &f.old_blob, &c.old),
+            (Side::Head, &f.new_blob, &c.new),
+        ] {
+            if let (Some(lang), Some(blob), Some(text)) = (side_lang(f, side), blob, text) {
+                jobs.insert((lang.id(), blob.as_str()), text.as_str());
+            }
+        }
+    }
+    let parsed: HashMap<(LangId, &str), Arc<Vec<RawDecl>>> = jobs
+        .into_par_iter()
+        .map(|((lang_id, blob), text)| {
+            let decls = extract(lang::by_id(lang_id), text, skip_tests)
+                .with_context(|| format!("parsing blob {blob} as {lang_id:?}"))?;
+            Ok(((lang_id, blob), Arc::new(decls)))
+        })
+        .collect::<Result<_>>()?;
+
+    let empty = Arc::new(Vec::new());
+    let lookup = |f: &ChangedFile, side: Side| -> Arc<Vec<RawDecl>> {
+        let blob = match side {
+            Side::Base => &f.old_blob,
+            Side::Head => &f.new_blob,
+        };
+        side_lang(f, side)
+            .zip(blob.as_deref())
+            .and_then(|(lang, blob)| parsed.get(&(lang.id(), blob)).cloned())
+            .unwrap_or_else(|| empty.clone())
+    };
+    type Decls = Arc<Vec<RawDecl>>;
+    let sides: Vec<(Decls, Decls)> = files
+        .iter()
+        .map(|f| (lookup(f, Side::Base), lookup(f, Side::Head)))
+        .collect();
+
+    let mut decl_files = Vec::new();
+    for ((f, c), (base, head)) in files.iter().zip(contents).zip(&sides) {
+        let base_lang = side_lang(f, Side::Base).filter(|_| f.old_blob.is_some());
+        let head_lang = side_lang(f, Side::Head).filter(|_| f.new_blob.is_some());
+        let Some(lang) = head_lang.or(base_lang) else {
+            continue;
+        };
+        decl_files.push(FileDecls {
+            path: &f.path,
+            old_path: f.old_path.as_deref(),
+            lang,
+            base_lang: base_lang.map(|l| l.id()),
+            head_lang: head_lang.map(|l| l.id()),
+            base,
+            head,
+            hunks: &c.hunks,
+        });
+    }
+    let nodes = build_nodes(&decl_files);
+
+    let langs: Vec<Option<LangId>> = files
+        .iter()
+        .map(|f| {
+            side_lang(f, Side::Head)
+                .filter(|_| f.new_blob.is_some())
+                .or_else(|| side_lang(f, Side::Base))
+                .map(|l| l.id())
+        })
+        .collect();
+    for (f, lang) in files.iter_mut().zip(langs) {
+        f.lang = lang;
+    }
+    Ok(nodes)
 }
