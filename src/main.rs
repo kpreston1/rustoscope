@@ -5,6 +5,7 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use rustoscope::fetch::gh::PrRef;
 use rustoscope::filter::{PathFilter, TEST_PATTERNS};
+use rustoscope::model::NodeState;
 use rustoscope::pipeline::{LoadOptions, load_pr};
 
 #[derive(Parser)]
@@ -43,7 +44,8 @@ struct ServeArgs {
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
     /// Leave out test files: *_test.go, testdata/, *.test.ts, *.spec.ts,
-    /// __tests__/, Rust tests/ directories, and similar.
+    /// __tests__/, Rust tests/ directories, and similar, plus Rust
+    /// `#[cfg(test)]` modules inside normal files.
     #[arg(long)]
     no_tests: bool,
 }
@@ -67,6 +69,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         remote: args.remote,
         gh: args.gh,
         exclude,
+        skip_test_code: args.no_tests,
     })?;
 
     // The server and graph UI land in later milestones; for now print the
@@ -80,13 +83,21 @@ fn serve(args: ServeArgs) -> Result<()> {
         0 => String::new(),
         n => format!(", {n} excluded"),
     };
+    let count = |state: NodeState| s.nodes.iter().filter(|n| n.state == state).count();
     eprintln!(
-        "rustoscope: loaded PR #{} ({} files, +{} -{}{excluded}) in {} ms. The review UI is not built yet; printed the PR summary as JSON.",
+        "rustoscope: loaded PR #{} ({} files, +{} -{}{excluded}) in {} ms.\n\
+         declarations: {} added, {} removed, {} modified, {} unchanged (parse {} ms).\n\
+         The review UI is not built yet; printed the PR summary as JSON.",
         s.pr.number,
         s.files.len(),
         s.files.iter().map(|f| f.additions).sum::<u32>(),
         s.files.iter().map(|f| f.deletions).sum::<u32>(),
         s.stats.total_ms,
+        count(NodeState::Added),
+        count(NodeState::Removed),
+        count(NodeState::Modified),
+        count(NodeState::Unchanged),
+        s.stats.parse_ms,
     );
     Ok(())
 }
