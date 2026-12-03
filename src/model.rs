@@ -1,11 +1,15 @@
-//! Types shared between the pipeline, the JSON API and (later) the frontend.
+//! Types shared between the pipeline, the JSON API and the frontend.
+//! Every type here is exported to TypeScript (`web/src/generated/`) by
+//! ts-rs during `cargo test`; never edit the generated files by hand.
 //!
 //! PR metadata, changed files, diff hunks, declaration nodes, call edges and
 //! review signals.
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct PrInfo {
     pub number: u32,
     pub title: String,
@@ -21,14 +25,16 @@ pub struct PrInfo {
     pub commits: Vec<PrCommit>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct PrCommit {
     pub sha: String,
     pub headline: String,
     pub committed_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum FileStatus {
     Added,
     Removed,
@@ -36,7 +42,8 @@ pub enum FileStatus {
     Renamed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct ChangedFile {
     /// Path on the head side (or the base side for removed files).
     pub path: String,
@@ -54,7 +61,8 @@ pub struct ChangedFile {
     pub lang: Option<LangId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum LangId {
     Go,
     TypeScript,
@@ -63,7 +71,8 @@ pub enum LangId {
     Rust,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum DeclKind {
     Function,
     Method,
@@ -77,7 +86,8 @@ pub enum DeclKind {
     TypeAlias,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum NodeState {
     Added,
     Removed,
@@ -86,7 +96,8 @@ pub enum NodeState {
 }
 
 /// Why a declaration counts as modified. A node can have several.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum ChangeReason {
     /// Parameters, receiver, modifiers or other parts of the declaration
     /// header changed.
@@ -106,7 +117,8 @@ pub enum ChangeReason {
 }
 
 /// Where a declaration sits on one side (base or head) of the PR.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct DeclSpan {
     pub path: String,
     pub start_byte: u32,
@@ -122,7 +134,8 @@ pub struct DeclSpan {
 }
 
 /// A declaration the PR touches, or an unchanged one in a changed file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct Node {
     /// Stable across loads: derived from language, scope, qualified name and
     /// kind.
@@ -148,13 +161,15 @@ pub struct Node {
     pub context: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum Side {
     Base,
     Head,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum EdgeState {
     /// The call exists only on the head side.
     Added,
@@ -164,7 +179,8 @@ pub enum EdgeState {
 }
 
 /// How sure the resolver is that a call goes to this target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum Confidence {
     /// Same scope, the caller's own type (`self`/`this`/receiver), an
     /// explicit import, or a `Type::method` path.
@@ -175,7 +191,8 @@ pub enum Confidence {
 }
 
 /// One place a call is written.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct CallSite {
     pub side: Side,
     pub path: String,
@@ -190,7 +207,8 @@ pub struct CallSite {
 
 /// `from` calls `to`. Only calls into declarations of changed files are
 /// kept; calls from changed code into unchanged files are not edges.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct Edge {
     /// Stable: derived from `from` and `to`.
     pub id: String,
@@ -202,7 +220,8 @@ pub struct Edge {
     pub call_sites: Vec<CallSite>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum SignalKind {
     /// Removed (or renamed) but head code still calls it by its old name.
     RemovedButCalled,
@@ -212,14 +231,16 @@ pub enum SignalKind {
     ContractChange,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum Severity {
     High,
     Medium,
     Low,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct Signal {
     pub kind: SignalKind,
     pub severity: Severity,
@@ -230,20 +251,23 @@ pub struct Signal {
 }
 
 /// A changed file left out of review by an exclude pattern. Not read or diffed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct ExcludedFile {
     pub path: String,
     pub status: FileStatus,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub enum DiffOp {
     Context,
     Add,
     Remove,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct DiffLine {
     pub op: DiffOp,
     /// 1-based line number on the base side, if the line exists there.
@@ -253,7 +277,8 @@ pub struct DiffLine {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct Hunk {
     pub old_start: u32,
     pub old_lines: u32,
@@ -262,7 +287,8 @@ pub struct Hunk {
     pub lines: Vec<DiffLine>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct LoadStats {
     /// Whether `git fetch` had to run (false when both SHAs were local).
     pub fetched: bool,
@@ -281,7 +307,8 @@ pub struct LoadStats {
 }
 
 /// Everything known about a loaded PR.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct PrSnapshot {
     pub pr: PrInfo,
     /// Changed files under review.
@@ -295,4 +322,23 @@ pub struct PrSnapshot {
     /// Review signals, most severe first.
     pub signals: Vec<Signal>,
     pub stats: LoadStats,
+}
+
+/// One side of a file's text, for the code panel (`GET /api/source`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SourceText {
+    pub path: String,
+    pub side: Side,
+    pub lang: Option<LangId>,
+    pub text: String,
+}
+
+/// Line diff of one changed file (`GET /api/diff`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FileDiff {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub hunks: Vec<Hunk>,
 }

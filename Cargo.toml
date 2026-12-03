@@ -5,18 +5,24 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+axum = "0.8.9"
 blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+mime_guess = "2.0.5"
+open = "5.4.5"
 rayon = "1.12.0"
+rust-embed = "8.14.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 similar = "3.2.1"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 tree-sitter = "0.27.2"
 tree-sitter-go = "0.25.0"
 tree-sitter-javascript = "0.25.0"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
+ts-rs = "12.0.1"
 
 [dev-dependencies]
 insta = "1.49.0"
