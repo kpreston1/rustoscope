@@ -17,6 +17,7 @@ rustoscope serve <pr number or url>   # starts a local server, opens the browser
 rustoscope serve --repo <path>        # defaults to the current git repo
 rustoscope serve <pr> --exclude '*_test.go'   # hide matching files (repeatable)
 rustoscope serve <pr> --no-tests      # hide test files for all supported languages
+rustoscope serve <pr> --editor 'zed {file}:{line}'   # or RUSTOSCOPE_EDITOR
 rustoscope load <pr>                  # print the graph as JSON instead of serving
 ```
 
@@ -42,6 +43,7 @@ src/
   signals.rs         review signals
   review.rs          reviewed state persisted per PR
   server.rs          axum JSON API + embedded frontend assets (web/dist)
+  editor.rs          open a file at a line in the reviewer's editor
 queries/<lang>/      tree-sitter query files (decls.scm, calls.scm, imports.scm)
 tests/snapshots/     insta snapshots (whole-graph text renderings)
 web/                 Svelte 5 + Vite + TS frontend; web/src/generated holds ts-rs output
@@ -63,6 +65,8 @@ mise run snapshots           # rewrite insta snapshots, then review with git dif
 mise run serve -- <pr> [--repo PATH] [--exclude GLOB] [--no-tests] [--port N] [--no-open]
 mise run load -- <pr> [...]  # print the graph JSON instead of serving
 mise run types               # regenerate web/src/generated from src/model.rs
+mise run web                 # pnpm install + typecheck + build the UI into web/dist
+mise run web-dev             # Vite dev server; proxies /api to `serve --port $RUSTOSCOPE_PORT`
 mise run install             # put `rustoscope` in ~/.cargo/bin
 mise run clean-refs -- PATH  # delete refs/rustoscope/* that serve created in a repo
 ```
@@ -82,7 +86,7 @@ Every change must pass `mise run check` before it is pushed. CI (`.github/workfl
 
 Rust: tokio, axum, serde, serde_json, tree-sitter, tree-sitter-go, tree-sitter-typescript, tree-sitter-javascript, tree-sitter-rust, similar, anyhow, thiserror, rayon, rust-embed, ts-rs, clap (derive), blake3, directories, open, tower-http, tracing, tracing-subscriber, mime_guess.
 Rust dev-only: tempfile, insta.
-Frontend: svelte 5, vite, typescript, @xyflow/svelte, elkjs, CodeMirror 6 (including @codemirror/merge and language packs), Shiki if needed for highlighting.
+Frontend: svelte 5, vite, typescript, @xyflow/svelte, elkjs, CodeMirror 6 (including @codemirror/merge and language packs), Shiki if needed for highlighting. Build glue: @sveltejs/vite-plugin-svelte (the official Svelte plugin for Vite). @lezer/highlight (CodeMirror's own highlighting package, used for `classHighlighter`).
 
 Anything else: ask first, then add it here in the same PR.
 
@@ -207,3 +211,24 @@ The server binds `127.0.0.1` on a random port. Each run creates a 128-bit token,
 - **Static assets need no token.** They contain no PR data.
 - **Missing UI.** `web/dist` is embedded with `rust-embed` (`allow_missing`), so a Rust-only build still compiles and serves a "UI not built" page.
 - **Tests.** `tests/server.rs` speaks raw HTTP over `TcpStream` to avoid an HTTP-client dependency.
+- **Open in editor (`POST /api/open`).**
+  - Accepts only head-side paths of files in the review, and only if they canonicalize inside the checkout.
+  - The editor command comes from the CLI (`--editor` / `RUSTOSCOPE_EDITOR`), never from the request.
+  - The response warns when the checkout's HEAD is not the PR head.
+  - A JSON POST with a custom header can't be sent cross-site without CORS, so the token check also covers CSRF.
+  - `$EDITOR` is ignored: it is usually a terminal editor, which can't run from a background server.
+
+### Frontend (`web/`)
+
+- **Shape.** `graph.ts` turns the snapshot into a `View`: file groups, visible declarations, "+N unchanged" chips and merged edges. `layout.ts` sends it to `layout.worker.ts`, which runs ELK. `Review.svelte` maps positions to xyflow nodes. Keep `graph.ts` pure; ids must match between the view, ELK and xyflow.
+- **Layout.** ELK `layered`, direction RIGHT, `hierarchyHandling: INCLUDE_CHILDREN`, so file groups are compound nodes and ELK returns child positions relative to the group, which is what xyflow's `parentId` expects. Node sizes are estimated from text length (no DOM measuring), so layout never waits for render.
+- **Stale layouts.** Each request gets a sequence number; replies for older requests are dropped.
+- **Folding.** Unchanged declarations in changed files fold into one chip per file. Fields and properties fold into their type's box, since they are never call targets. `View.rep` maps every snapshot node id to the item that stands for it, and edges are rewritten through it.
+- **Nodes are read-only.** Dragging and xyflow selection are off. Nodes and edges are `$derived` from positions plus the selection, so there's no `bind:nodes` state to keep in sync.
+- **Dev loop.** Run `rustoscope serve <pr> --port 7878 --no-open`, then `mise run web-dev` and open `http://localhost:5173/?token=<token from serve>`. The Vite proxy sets `changeOrigin` so the server's Host check passes.
+- **Debug vs release.** Debug builds read `web/dist` from disk, so `pnpm build` plus a reload is enough. Release builds embed it; `build.rs` reruns when `web/dist` changes.
+- **Code panel.** `code.ts` holds all CodeMirror setup and is imported dynamically by `CodePanel.svelte`, so it is a separate chunk loaded on first use. Diff mode is `unifiedMergeView` (head document, base inline). Raise `diffConfig.scanLimit`: with the default (500), large files fall back to a coarse diff that marks unchanged lines as inserted.
+- **Scrolling CodeMirror on open.** Pass `scrollTo` to the `EditorView` constructor. A `dispatch` right after construction (even in `requestAnimationFrame`) doesn't scroll reliably, because the editor has no size yet and frames don't run in a hidden tab.
+- **Keyboard.** Shortcuts live in `Review.svelte`'s window `keydown` handler and are ignored while typing in an input or the editor. The `j`/`k` order is signals first, then changed declarations by file and line.
+- **Browser checks.** The in-app browser's screenshots can lag behind the page; check state with `javascript_tool` (DOM queries, dispatching `keydown` on `document.body`) rather than trusting a screenshot.
+- **Type checks.** `tsc` checks `.ts` files only. `.svelte` files are compiled by Vite; there is no svelte-check (not an approved dependency).

@@ -14,19 +14,20 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use crate::model::Side;
+use crate::model::{OpenRequest, OpenResult, Side};
 use crate::pipeline::LoadedPr;
 
 pub const TOKEN_HEADER: &str = "x-rustoscope-token";
@@ -44,6 +45,16 @@ struct AppState {
     graph_json: Vec<u8>,
     token: String,
     port: u16,
+    editor: Option<String>,
+}
+
+/// How to serve.
+#[derive(Debug, Clone, Default)]
+pub struct ServeOptions {
+    /// Port on 127.0.0.1; 0 picks a free one.
+    pub port: u16,
+    /// Editor command template for "open in editor" (see `editor`).
+    pub editor: Option<String>,
 }
 
 /// A running server.
@@ -70,7 +81,8 @@ fn new_token() -> String {
 
 /// Binds `127.0.0.1:port` (0 picks a free port) and serves in the
 /// background.
-pub async fn start(loaded: LoadedPr, port: u16) -> Result<Running> {
+pub async fn start(loaded: LoadedPr, opts: ServeOptions) -> Result<Running> {
+    let port = opts.port;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .with_context(|| format!("binding 127.0.0.1:{port}"))?;
@@ -82,6 +94,7 @@ pub async fn start(loaded: LoadedPr, port: u16) -> Result<Running> {
         graph_json,
         token: token.clone(),
         port: addr.port(),
+        editor: opts.editor,
     });
     let app = router(state);
     let handle = tokio::spawn(async move {
@@ -103,6 +116,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/graph", get(graph))
         .route("/source", get(source))
         .route("/diff", get(diff))
+        .route("/open", post(open_in_editor))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .nest("/api", api)
@@ -179,6 +193,60 @@ async fn diff(State(state): State<Arc<AppState>>, Query(q): Query<DiffQuery>) ->
     match state.loaded.diff(&q.path) {
         Some(diff) => json(serde_json::to_vec(&diff).unwrap_or_default()),
         None => (StatusCode::NOT_FOUND, "not a changed file").into_response(),
+    }
+}
+
+fn error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, message.into()).into_response()
+}
+
+/// Opens a head-side file in the reviewer's editor. Only files in the
+/// review (changed or context) can be opened, and only inside the checkout.
+async fn open_in_editor(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<OpenRequest>,
+) -> Response {
+    if !state.loaded.is_head_path(&req.path) {
+        return error(StatusCode::NOT_FOUND, "not a file in this review");
+    }
+    let root = &state.loaded.root;
+    let file = root.join(&req.path);
+    // Paths come from git, but refuse anything that escapes the checkout
+    // (e.g. through a symlinked directory).
+    let inside = match (file.canonicalize(), root.canonicalize()) {
+        (Ok(f), Ok(r)) => f.starts_with(r),
+        _ => false,
+    };
+    if !inside {
+        return error(
+            StatusCode::NOT_FOUND,
+            format!("{} is not in the working tree", req.path),
+        );
+    }
+    let pr_head = state.loaded.snapshot.pr.head_sha.clone();
+    let root_for_git = root.clone();
+    let checkout = tokio::task::spawn_blocking(move || {
+        crate::process::run("git", &["rev-parse", "HEAD"], &root_for_git)
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+    })
+    .await
+    .ok()
+    .flatten();
+    let warning = match checkout {
+        Some(sha) if sha == pr_head => None,
+        Some(sha) => Some(format!(
+            "Your checkout is at {}, not the PR head {}; the file on disk may differ.",
+            &sha[..sha.len().min(10)],
+            &pr_head[..pr_head.len().min(10)]
+        )),
+        None => Some("Could not read the checkout's HEAD.".to_owned()),
+    };
+    match crate::editor::open(state.editor.as_deref(), &file, req.line.max(1)) {
+        Ok(command) => {
+            json(serde_json::to_vec(&OpenResult { command, warning }).unwrap_or_default())
+        }
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 

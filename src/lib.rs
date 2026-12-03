@@ -6,6 +6,7 @@
 
 pub mod classify;
 pub mod diff;
+pub mod editor;
 pub mod extract;
 pub mod fetch;
 pub mod filter;
