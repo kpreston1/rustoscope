@@ -2,6 +2,7 @@
   import type { SvelteSet } from "svelte/reactivity";
   import type { PrSnapshot } from "./generated/PrSnapshot";
   import { SEVERITY_ORDER, STATES, type Filters } from "./graph";
+  import Search from "./Search.svelte";
 
   let {
     snapshot,
@@ -50,6 +51,8 @@
     <h1>{pr.title}</h1>
     <div class="refs muted"><code>{pr.base_ref}</code> ← <code>{pr.head_ref}</code></div>
   </header>
+
+  <Search nodes={snapshot.nodes} {onselect} />
 
   <section>
     <h2>Show</h2>

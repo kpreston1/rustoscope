@@ -9,11 +9,17 @@
     node,
     onselect,
     onclose,
+    oncode,
+    onopen,
+    codeOpen,
   }: {
     snapshot: PrSnapshot;
     node: Node;
     onselect: (id: string) => void;
     onclose: () => void;
+    oncode: () => void;
+    onopen: () => void;
+    codeOpen: boolean;
   } = $props();
 
   const byId = $derived(new Map(snapshot.nodes.map((n) => [n.id, n])));
@@ -77,6 +83,11 @@
       </div>
     {/if}
   </header>
+
+  <div class="actions">
+    <button class="small" onclick={oncode}>{codeOpen ? "Hide code" : "View code"} <kbd>↵</kbd></button>
+    <button class="small" onclick={onopen} disabled={!node.head}>Open in editor <kbd>e</kbd></button>
+  </div>
 
   {#each signals as s (s.kind)}
     <div class="signal-box sev-{s.severity}">{s.message}</div>

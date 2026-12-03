@@ -63,6 +63,11 @@ struct ServeArgs {
     /// Print the URL instead of opening a browser.
     #[arg(long)]
     no_open: bool,
+    /// Editor command for "open in editor", with {file} and {line}
+    /// placeholders, e.g. "zed {file}:{line}". Default: `code -g` if
+    /// installed, else the OS opener.
+    #[arg(long, env = "RUSTOSCOPE_EDITOR")]
+    editor: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -102,7 +107,11 @@ fn serve(args: ServeArgs) -> Result<()> {
     let number = loaded.snapshot.pr.number;
     let runtime = tokio::runtime::Runtime::new().context("starting the async runtime")?;
     runtime.block_on(async {
-        let running = server::start(loaded, args.port).await?;
+        let options = server::ServeOptions {
+            port: args.port,
+            editor: args.editor,
+        };
+        let running = server::start(loaded, options).await?;
         let url = running.url();
         eprintln!("rustoscope: reviewing PR #{number} at {url}\n(Ctrl-C to stop)");
         if !args.no_open

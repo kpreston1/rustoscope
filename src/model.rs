@@ -342,3 +342,23 @@ pub struct FileDiff {
     pub old_path: Option<String>,
     pub hunks: Vec<Hunk>,
 }
+
+/// Open a file in the reviewer's editor (`POST /api/open`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OpenRequest {
+    /// Head-side path of a changed or context file.
+    pub path: String,
+    /// 1-based.
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OpenResult {
+    /// The command that was started, for the UI to show.
+    pub command: String,
+    /// Set when the working tree is not at the PR head, so the file on disk
+    /// may differ from what the graph shows.
+    pub warning: Option<String>,
+}

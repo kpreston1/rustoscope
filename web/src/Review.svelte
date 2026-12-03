@@ -20,6 +20,8 @@
   import { buildView, chipId, defaultFilters, type Filters } from "./graph";
   import { layout, type Positions } from "./layout";
   import Rail from "./Rail.svelte";
+  import CodePanel from "./CodePanel.svelte";
+  import { openInEditor } from "./api";
 
   let { snapshot }: { snapshot: PrSnapshot } = $props();
   const flow = useSvelteFlow();
@@ -192,16 +194,119 @@
     else expanded.add(path);
   }
 
+  let codeOpen = $state(false);
+  let showHelp = $state(false);
+  let toast: { text: string; warn?: boolean } | null = $state(null);
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  function notify(text: string, warn = false) {
+    toast = { text, warn };
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = null), warn ? 8000 : 3500);
+  }
+
+  const selectedNode = $derived(selected ? nodeById.get(selected) : undefined);
+
+  async function openSelected() {
+    const n = selectedNode;
+    if (!n?.head) {
+      notify("Removed code has no file to open; use the base view.", true);
+      return;
+    }
+    try {
+      const r = await openInEditor({ path: n.head.path, line: n.head.start_line });
+      notify(r.warning ? `${r.command}\n${r.warning}` : r.command, r.warning !== null);
+    } catch (err) {
+      notify(`Could not open the editor: ${(err as Error).message}`, true);
+    }
+  }
+
+  // Review order for j/k: flagged nodes first (most severe first), then the
+  // rest of the changed declarations by file and line.
+  const order = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const s of snapshot.signals) {
+      if (!seen.has(s.node)) {
+        seen.add(s.node);
+        out.push(s.node);
+      }
+    }
+    const rest = snapshot.nodes
+      .filter(
+        (n) =>
+          !n.context &&
+          n.state !== "Unchanged" &&
+          n.kind !== "Field" &&
+          n.kind !== "Property" &&
+          !seen.has(n.id),
+      )
+      .sort(
+        (a, b) =>
+          a.file.localeCompare(b.file) ||
+          (a.head ?? a.base)!.start_line - (b.head ?? b.base)!.start_line,
+      );
+    for (const n of rest) out.push(n.id);
+    return out;
+  });
+
+  function step(delta: number) {
+    if (order.length === 0) return;
+    const at = selected ? order.indexOf(selected) : -1;
+    const next = at < 0 ? (delta > 0 ? 0 : order.length - 1) : (at + delta + order.length) % order.length;
+    reveal(order[next]);
+  }
+
+  /** Keys typed into a field (or the code panel) are not shortcuts. */
+  function typing(target: EventTarget | null) {
+    if (!(target instanceof HTMLElement)) return false;
+    return (
+      target.tagName === "INPUT" ||
+      target.tagName === "TEXTAREA" ||
+      target.isContentEditable ||
+      target.closest(".cm-editor") !== null
+    );
+  }
+
   function onkeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") selected = null;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "Escape") {
+      if (showHelp) showHelp = false;
+      else if (codeOpen) codeOpen = false;
+      else selected = null;
+      return;
+    }
+    if (typing(e.target)) return;
+    switch (e.key) {
+      case "j":
+        step(1);
+        break;
+      case "k":
+        step(-1);
+        break;
+      case "/":
+        document.getElementById("search")?.focus();
+        break;
+      case "Enter":
+        if (selected) codeOpen = !codeOpen;
+        break;
+      case "e":
+        if (selected) openSelected();
+        break;
+      case "?":
+        showHelp = !showHelp;
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
   }
 </script>
 
 <svelte:window {onkeydown} />
 
-<div class="review">
+<div class="review" class:code-open={codeOpen && selectedNode}>
   <Rail {snapshot} bind:filters {expanded} {layoutMs} onselect={reveal} />
-  <main class="canvas">
+  <main class="canvas" class:with-code={codeOpen && selectedNode}>
     {#if layoutError}
       <div class="banner error">Layout failed: {layoutError}</div>
     {:else if !positions}
@@ -230,6 +335,31 @@
       <Controls showLock={false} />
       <MiniMap pannable zoomable nodeStrokeWidth={2} />
     </SvelteFlow>
+    {#if codeOpen && selectedNode}
+      <CodePanel
+        node={selectedNode}
+        file={fileById.get(selectedNode.file)}
+        onclose={() => (codeOpen = false)}
+        onopen={openSelected}
+      />
+    {/if}
+    {#if toast}
+      <div class="toast" class:warn={toast.warn} role="status">{toast.text}</div>
+    {/if}
+    <button class="help-hint" onclick={() => (showHelp = !showHelp)} title="Keyboard shortcuts (?)">?</button>
+    {#if showHelp}
+      <div class="help" role="dialog" aria-label="Keyboard shortcuts">
+        <h3>Keyboard</h3>
+        <dl>
+          <dt>j / k</dt><dd>next / previous declaration (flagged first)</dd>
+          <dt>/</dt><dd>search</dd>
+          <dt>Enter</dt><dd>show / hide code</dd>
+          <dt>e</dt><dd>open in editor</dd>
+          <dt>Esc</dt><dd>close code, then clear selection</dd>
+          <dt>?</dt><dd>this help</dd>
+        </dl>
+      </div>
+    {/if}
   </main>
   {#if selected && nodeById.get(selected)}
     <Details
@@ -237,6 +367,9 @@
       node={nodeById.get(selected)!}
       onselect={reveal}
       onclose={() => (selected = null)}
+      oncode={() => (codeOpen = !codeOpen)}
+      onopen={openSelected}
+      {codeOpen}
     />
   {/if}
 </div>
