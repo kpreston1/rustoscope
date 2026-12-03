@@ -42,15 +42,21 @@ tests/               integration tests; tests/fixtures builds tiny git repos
 
 ## Commands
 
+Tool versions (Rust, Node, pnpm, gh) are pinned in `mise.toml`. Every local command is a mise task; run `mise tasks` to list them.
+
 ```bash
-cargo build
-cargo run -- serve <pr>
-cargo fmt --all
-cargo clippy --all-targets -- -D warnings
-cargo test
+mise install                 # install pinned tools (first time / after a bump)
+mise run setup               # mise install + cargo fetch
+mise run check               # format check, lint, tests: exactly what CI runs
+mise run fmt                 # cargo fmt --all
+mise run lint                # cargo clippy --all-targets -- -D warnings
+mise run test                # cargo test (filter: mise run test -- <name>)
+mise run serve -- <pr> [--repo PATH]
+mise run install             # put `rustoscope` in ~/.cargo/bin
+mise run clean-refs -- PATH  # delete refs/rustoscope/* that serve created in a repo
 ```
 
-Every change must pass `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` before it is pushed. CI (`.github/workflows/ci.yml`) runs the same three checks on every PR.
+Every change must pass `mise run check` before it is pushed. CI (`.github/workflows/ci.yml`) installs the same tools with `jdx/mise-action` and runs `mise run check` on every PR. When adding a new routine command (e.g. the web build), add a mise task for it in the same PR and list it here.
 
 ## Workflow rules
 
@@ -108,7 +114,11 @@ Use `PrFixture::new(number, base_files, |work| { /* edit the head tree */ })` fr
 
 ### `gh` version differences
 
-`gh` 2.30 (this machine's version as of 2026-12) has no `baseRefOid` field on `gh pr view`. `Gh::pr_view` retries without it when gh reports `Unknown JSON field`, then reads `base.sha` from `gh api repos/<owner>/<repo>/pulls/<n>`. Don't fall back to the base branch tip: for merged PRs it already contains the head, so the diff comes out empty. The extra call costs about 0.5 s; upgrading `gh` removes it.
+`mise.toml` pins a current gh, but a gh outside mise may be older. `gh` 2.30 has no `baseRefOid` field on `gh pr view`. `Gh::pr_view` retries without it when gh reports `Unknown JSON field`, then reads `base.sha` from `gh api repos/<owner>/<repo>/pulls/<n>`. Don't fall back to the base branch tip: for merged PRs it already contains the head, so the diff comes out empty. The extra call costs about 0.5 s; upgrading `gh` removes it.
+
+### mise and Rust
+
+mise installs Rust through rustup into the usual `~/.rustup` and `~/.cargo`, so `cargo` resolves to the rustup proxy and mise selects the pinned toolchain per directory. Bump Rust by editing `mise.toml`, not with `rustup default`. Task scripts that need arguments declare them with `usage = 'arg ...'` and read `${usage_<name>}` (see `clean-refs`). Avoid `xargs` without input guards: GNU xargs runs the command once on empty input.
 
 ### Choosing the diff base
 
