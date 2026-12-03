@@ -58,9 +58,22 @@ pub struct LoadedPr {
     /// Text of the unchanged files that were parsed to find callers, by
     /// path. They are identical on both sides.
     pub context: HashMap<String, String>,
+    /// Top of the local checkout, for opening files in an editor.
+    pub root: PathBuf,
 }
 
 impl LoadedPr {
+    /// Whether `path` exists on the head side: a changed file that was not
+    /// removed, or a context file.
+    pub fn is_head_path(&self, path: &str) -> bool {
+        self.context.contains_key(path)
+            || self
+                .snapshot
+                .files
+                .iter()
+                .any(|f| f.path == path && f.status != model::FileStatus::Removed)
+    }
+
     /// Text of `path` on one side: a changed file (head path, or base path
     /// for renames) or a context file.
     pub fn source(&self, path: &str, side: model::Side) -> Option<SourceText> {
@@ -306,6 +319,7 @@ pub fn load_pr(opts: &LoadOptions) -> Result<LoadedPr> {
         },
         files: contents,
         context: context.into_iter().map(|c| (c.path, c.text)).collect(),
+        root: git.root().to_path_buf(),
     })
 }
 

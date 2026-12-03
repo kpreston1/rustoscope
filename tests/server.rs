@@ -8,9 +8,10 @@ use std::net::{SocketAddr, TcpStream};
 use common::PrFixture;
 use rustoscope::fetch::gh::PrRef;
 use rustoscope::filter::PathFilter;
+use rustoscope::model::OpenResult;
 use rustoscope::model::{FileDiff, PrSnapshot, Side, SourceText};
 use rustoscope::pipeline::{LoadOptions, load_pr};
-use rustoscope::server::{self, TOKEN_HEADER};
+use rustoscope::server::{self, ServeOptions, TOKEN_HEADER};
 
 struct Reply {
     status: u16,
@@ -19,13 +20,37 @@ struct Reply {
 
 /// Minimal HTTP/1.1 GET, so tests need no HTTP client dependency.
 fn get(addr: SocketAddr, path: &str, host: Option<&str>, token: Option<&str>) -> Reply {
+    request(addr, "GET", path, host, token, None)
+}
+
+fn post_json(addr: SocketAddr, path: &str, token: &str, body: &str) -> Reply {
+    request(addr, "POST", path, None, Some(token), Some(body))
+}
+
+fn request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    host: Option<&str>,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> Reply {
     let mut stream = TcpStream::connect(addr).unwrap();
     let host = host.map_or_else(|| addr.to_string(), str::to_owned);
-    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     if let Some(token) = token {
         req.push_str(&format!("{TOKEN_HEADER}: {token}\r\n"));
     }
+    if let Some(body) = body {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
     req.push_str("\r\n");
+    if let Some(body) = body {
+        req.push_str(body);
+    }
     stream.write_all(req.as_bytes()).unwrap();
     let mut raw = String::new();
     stream.read_to_string(&mut raw).unwrap();
@@ -81,7 +106,9 @@ fn api_requires_token_and_serves_graph_source_and_diff() {
     .unwrap();
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let running = runtime.block_on(server::start(loaded, 0)).unwrap();
+    let running = runtime
+        .block_on(server::start(loaded, ServeOptions::default()))
+        .unwrap();
     let addr = running.addr;
     assert!(addr.ip().is_loopback());
     let token = running.token.clone();
@@ -146,6 +173,87 @@ fn api_requires_token_and_serves_graph_source_and_diff() {
     let page = get(addr, "/", None, None);
     assert_eq!(page.status, 200);
     assert!(page.body.contains("<title>Rustoscope"), "{}", page.body);
+
+    running.handle.abort();
+}
+
+#[test]
+fn open_runs_the_editor_only_for_review_files() {
+    let fixture = PrFixture::new(
+        32,
+        &[("pkg/a.go", b"package pkg\n\nfunc A() int { return 1 }\n")],
+        |work| {
+            common::write(
+                work,
+                "pkg/a.go",
+                "package pkg\n\nfunc A() int { return 2 }\n",
+            )
+        },
+    );
+    let loaded = load_pr(&LoadOptions {
+        repo: fixture.clone.clone(),
+        pr: PrRef::Number(fixture.number),
+        remote: "origin".into(),
+        gh: fixture.fake_gh(None),
+        exclude: PathFilter::default(),
+        skip_test_code: false,
+    })
+    .unwrap();
+
+    // A fake editor that records its arguments.
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args.txt");
+    let script = dir.path().join("fake-editor");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho \"$@\" > '{}'\n", log.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let options = ServeOptions {
+        port: 0,
+        editor: Some(format!("{} --goto {{file}}:{{line}}", script.display())),
+    };
+    let running = runtime.block_on(server::start(loaded, options)).unwrap();
+    let (addr, token) = (running.addr, running.token.clone());
+
+    // Not in the review, or trying to escape the checkout.
+    let outside = post_json(
+        addr,
+        "/api/open",
+        &token,
+        r#"{"path":"../etc/passwd","line":1}"#,
+    );
+    assert_eq!(outside.status, 404);
+    let unknown = post_json(addr, "/api/open", &token, r#"{"path":"nope.go","line":1}"#);
+    assert_eq!(unknown.status, 404);
+    // POST needs the token like every other API call.
+    let anonymous = request(addr, "POST", "/api/open", None, None, Some("{}"));
+    assert_eq!(anonymous.status, 401);
+
+    let ok = post_json(addr, "/api/open", &token, r#"{"path":"pkg/a.go","line":3}"#);
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    let result: OpenResult = serde_json::from_str(&ok.body).unwrap();
+    assert!(result.command.contains("--goto"), "{}", result.command);
+    // The fixture clone is on main, not the PR head.
+    assert!(result.warning.is_some());
+
+    let mut args = String::new();
+    for _ in 0..50 {
+        if let Ok(text) = std::fs::read_to_string(&log) {
+            args = text;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(args.starts_with("--goto "), "{args}");
+    assert!(args.trim_end().ends_with("pkg/a.go:3"), "{args}");
 
     running.handle.abort();
 }
