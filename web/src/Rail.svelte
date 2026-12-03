@@ -9,12 +9,18 @@
     filters = $bindable(),
     expanded,
     layoutMs,
+    progress,
+    done,
+    savedTo,
     onselect,
   }: {
     snapshot: PrSnapshot;
     filters: Filters;
     expanded: SvelteSet<string>;
     layoutMs: number;
+    progress: { total: number; done: number; stale: number };
+    done: Set<string>;
+    savedTo: string | null;
     onselect: (id: string) => void;
   } = $props();
 
@@ -54,6 +60,18 @@
 
   <Search nodes={snapshot.nodes} {onselect} />
 
+  <section class="progress" title={savedTo ? `Saved to ${savedTo}` : "Not saved: marks last until the server stops"}>
+    <div class="progress-line">
+      <span>Reviewed <strong>{progress.done}</strong> of {progress.total}</span>
+      {#if progress.stale}<span class="stale-count">{progress.stale} changed since</span>{/if}
+    </div>
+    <div class="bar"><div class="fill" style="width: {progress.total ? (100 * progress.done) / progress.total : 0}%"></div></div>
+    <label class="filter">
+      <input type="checkbox" bind:checked={filters.reviewed} />
+      show reviewed
+    </label>
+  </section>
+
   <section>
     <h2>Show</h2>
     {#each STATES as state (state)}
@@ -90,7 +108,7 @@
             <span class="sev">{sev}</span>
             <span class="sig-kind">{KIND_LABEL[s.kind]}</span>
           </span>
-          <span class="sig-name">{names.get(s.node)}</span>
+          <span class="sig-name">{names.get(s.node)}{#if done.has(s.node)} <span class="review-mark">✓</span>{/if}</span>
           <span class="sig-msg">{s.message}</span>
         </button>
       {/each}

@@ -21,7 +21,9 @@
   import { layout, type Positions } from "./layout";
   import Rail from "./Rail.svelte";
   import CodePanel from "./CodePanel.svelte";
-  import { openInEditor } from "./api";
+  import { loadReview, openInEditor, setReviewed } from "./api";
+  import type { ReviewMark } from "./generated/ReviewMark";
+  import type { ReviewState } from "./generated/ReviewState";
 
   let { snapshot }: { snapshot: PrSnapshot } = $props();
   const flow = useSvelteFlow();
@@ -37,7 +39,18 @@
   /** Node to centre on once the next layout lands. */
   let pendingCenter: string | null = null;
 
-  const view = $derived(buildView(snapshot, filters, expanded));
+  // Review marks by node id. Loaded once, then replaced by each update's reply.
+  let marks: Map<string, ReviewMark> = $state.raw(new Map());
+  let savedTo: string | null = $state(null);
+  function applyReview(r: ReviewState) {
+    marks = new Map(r.marks.map((m) => [m.node, m]));
+    savedTo = r.saved_to;
+  }
+  loadReview().then(applyReview, (err: Error) => notify(`Could not load review marks: ${err.message}`, true));
+  /** Reviewed and unchanged since. */
+  const done = $derived(new Set([...marks.values()].filter((m) => !m.stale).map((m) => m.node)));
+
+  const view = $derived(buildView(snapshot, filters, expanded, done));
   const nodeById = $derived(new Map(snapshot.nodes.map((n) => [n.id, n])));
   const fileById = $derived(new Map(snapshot.files.map((f) => [f.path, f])));
   // Worst signal per node, for the badge.
@@ -124,7 +137,12 @@
             ? {
                 ...base,
                 type: "decl",
-                data: { decl: item.node, members: item.members, severity: severity.get(item.id) ?? null },
+                data: {
+                  decl: item.node,
+                  members: item.members,
+                  severity: severity.get(item.id) ?? null,
+                  review: marks.get(item.id) ? (marks.get(item.id)!.stale ? "stale" : "done") : null,
+                },
               }
             : { ...base, type: "chip", data: { hidden: item.hidden } },
         );
@@ -177,6 +195,10 @@
     }
     if (!n.context && !filters[n.state]) {
       filters[n.state] = true;
+      changed = true;
+    }
+    if (!filters.reviewed && done.has(id)) {
+      filters.reviewed = true;
       changed = true;
     }
     if (n.state === "Unchanged" && !n.context && !expanded.has(n.file)) {
@@ -249,11 +271,39 @@
     return out;
   });
 
+  const progress = $derived({
+    total: order.length,
+    done: order.filter((id) => done.has(id)).length,
+    stale: order.filter((id) => marks.get(id)?.stale).length,
+  });
+
+  /** Next node in review order, skipping reviewed ones while any remain. */
   function step(delta: number) {
-    if (order.length === 0) return;
+    const n = order.length;
+    if (n === 0) return;
     const at = selected ? order.indexOf(selected) : -1;
-    const next = at < 0 ? (delta > 0 ? 0 : order.length - 1) : (at + delta + order.length) % order.length;
-    reveal(order[next]);
+    const skipDone = progress.done < n;
+    for (let i = 1; i <= n; i++) {
+      const idx = at < 0 ? (delta > 0 ? i - 1 : n - i) : (((at + delta * i) % n) + n) % n;
+      if (!skipDone || !done.has(order[idx])) {
+        reveal(order[idx]);
+        return;
+      }
+    }
+  }
+
+  /** `r`: mark the selection reviewed (or unmark it) and move on. */
+  async function toggleReviewed() {
+    const id = selected;
+    if (!id) return;
+    const mark = marks.get(id);
+    const reviewed = !mark || mark.stale;
+    try {
+      applyReview(await setReviewed([id], reviewed));
+      if (reviewed && selected === id && order.includes(id)) step(1);
+    } catch (err) {
+      notify(`Could not save the review mark: ${(err as Error).message}`, true);
+    }
   }
 
   /** Keys typed into a field (or the code panel) are not shortcuts. */
@@ -292,6 +342,9 @@
       case "e":
         if (selected) openSelected();
         break;
+      case "r":
+        toggleReviewed();
+        break;
       case "?":
         showHelp = !showHelp;
         break;
@@ -305,7 +358,7 @@
 <svelte:window {onkeydown} />
 
 <div class="review" class:code-open={codeOpen && selectedNode}>
-  <Rail {snapshot} bind:filters {expanded} {layoutMs} onselect={reveal} />
+  <Rail {snapshot} bind:filters {expanded} {layoutMs} {progress} {done} {savedTo} onselect={reveal} />
   <main class="canvas" class:with-code={codeOpen && selectedNode}>
     {#if layoutError}
       <div class="banner error">Layout failed: {layoutError}</div>
@@ -351,10 +404,11 @@
       <div class="help" role="dialog" aria-label="Keyboard shortcuts">
         <h3>Keyboard</h3>
         <dl>
-          <dt>j / k</dt><dd>next / previous declaration (flagged first)</dd>
+          <dt>j / k</dt><dd>next / previous unreviewed declaration (flagged first)</dd>
           <dt>/</dt><dd>search</dd>
           <dt>Enter</dt><dd>show / hide code</dd>
           <dt>e</dt><dd>open in editor</dd>
+          <dt>r</dt><dd>mark reviewed and go to the next one (again to unmark)</dd>
           <dt>Esc</dt><dd>close code, then clear selection</dd>
           <dt>?</dt><dd>this help</dd>
         </dl>
@@ -370,6 +424,8 @@
       oncode={() => (codeOpen = !codeOpen)}
       onopen={openSelected}
       {codeOpen}
+      mark={marks.get(selectedNode!.id) ?? null}
+      ontoggle={toggleReviewed}
     />
   {/if}
 </div>

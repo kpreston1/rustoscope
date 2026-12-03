@@ -284,3 +284,17 @@ kbd { font: 10px ui-monospace, Menlo, monospace; border: 1px solid var(--border)
 .help dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; }
 .help dt { font-family: ui-monospace, Menlo, monospace; }
 .help dd { margin: 0; color: var(--muted); }
+
+/* Review marks */
+.progress { display: flex; flex-direction: column; gap: 5px; }
+.progress-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.stale-count { color: var(--medium); }
+.bar { height: 5px; border-radius: 3px; background: var(--group); border: 1px solid var(--border); overflow: hidden; }
+.bar .fill { height: 100%; background: var(--added); transition: width 200ms; }
+.review-mark { flex: none; color: var(--added); font-weight: 700; font-size: 12px; }
+.review-mark.stale { color: var(--medium); }
+.decl.reviewed { opacity: 0.55; }
+.decl.reviewed:hover { opacity: 1; }
+.review-line { margin-top: 10px; font-size: 12px; color: var(--added); }
+.review-line.stale { color: var(--medium); }
+button.small.primary { border-color: var(--accent); color: var(--accent); }
