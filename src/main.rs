@@ -1,12 +1,13 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use rustoscope::fetch::gh::PrRef;
 use rustoscope::filter::{PathFilter, TEST_PATTERNS};
-use rustoscope::model::{NodeState, Severity};
-use rustoscope::pipeline::{LoadOptions, load_pr};
+use rustoscope::model::{NodeState, PrSnapshot, Severity};
+use rustoscope::pipeline::{LoadOptions, LoadedPr, load_pr};
+use rustoscope::server;
 
 #[derive(Parser)]
 #[command(
@@ -21,12 +22,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Load a pull request and serve the review UI.
+    /// Load a pull request and open the review UI in the browser.
     Serve(ServeArgs),
+    /// Load a pull request and print its graph as JSON (for scripts).
+    Load(LoadArgs),
 }
 
 #[derive(Args)]
-struct ServeArgs {
+struct LoadArgs {
     /// PR number (123) or URL (https://github.com/owner/repo/pull/123).
     pr: PrRef,
     /// Path inside the git repository the PR belongs to.
@@ -50,13 +53,32 @@ struct ServeArgs {
     no_tests: bool,
 }
 
+#[derive(Args)]
+struct ServeArgs {
+    #[command(flatten)]
+    load: LoadArgs,
+    /// Port on 127.0.0.1 (0 picks a free one).
+    #[arg(long, default_value_t = 0)]
+    port: u16,
+    /// Print the URL instead of opening a browser.
+    #[arg(long)]
+    no_open: bool,
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Serve(args) => serve(args),
+        Command::Load(args) => {
+            let loaded = load(args)?;
+            let mut stdout = std::io::stdout().lock();
+            serde_json::to_writer_pretty(&mut stdout, &loaded.snapshot)?;
+            writeln!(stdout)?;
+            Ok(())
+        }
     }
 }
 
-fn serve(args: ServeArgs) -> Result<()> {
+fn load(args: LoadArgs) -> Result<LoadedPr> {
     let mut exclude = PathFilter::new(&args.exclude)?;
     if args.no_tests {
         for pattern in TEST_PATTERNS {
@@ -71,14 +93,32 @@ fn serve(args: ServeArgs) -> Result<()> {
         exclude,
         skip_test_code: args.no_tests,
     })?;
+    summarize(&loaded.snapshot);
+    Ok(loaded)
+}
 
-    // The server and graph UI land in later milestones; for now print the
-    // loaded PR summary so the fetch + diff stage can be inspected.
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer_pretty(&mut stdout, &loaded.snapshot)?;
-    writeln!(stdout)?;
+fn serve(args: ServeArgs) -> Result<()> {
+    let loaded = load(args.load)?;
+    let number = loaded.snapshot.pr.number;
+    let runtime = tokio::runtime::Runtime::new().context("starting the async runtime")?;
+    runtime.block_on(async {
+        let running = server::start(loaded, args.port).await?;
+        let url = running.url();
+        eprintln!("rustoscope: reviewing PR #{number} at {url}\n(Ctrl-C to stop)");
+        if !args.no_open
+            && let Err(e) = open::that_detached(&url)
+        {
+            eprintln!("rustoscope: could not open a browser ({e}); open the URL above");
+        }
+        running
+            .handle
+            .await
+            .context("server task failed")?
+            .context("server error")
+    })
+}
 
-    let s = &loaded.snapshot;
+fn summarize(s: &PrSnapshot) {
     let excluded = match s.excluded.len() {
         0 => String::new(),
         n => format!(", {n} excluded"),
@@ -94,8 +134,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         "rustoscope: loaded PR #{} ({} files, +{} -{}{excluded}) in {} ms.\n\
          declarations: {} added, {} removed, {} modified, {} unchanged (parse {} ms).\n\
          calls: {} edges, {} callers in {} unchanged files (scan {} ms, resolve {} ms).\n\
-         signals: {} high, {} medium, {} low.\n\
-         The review UI is not built yet; printed the PR summary as JSON.",
+         signals: {} high, {} medium, {} low.",
         s.pr.number,
         s.files.len(),
         s.files.iter().map(|f| f.additions).sum::<u32>(),
@@ -118,5 +157,4 @@ fn serve(args: ServeArgs) -> Result<()> {
     for signal in &s.signals {
         eprintln!("  [{:?}] {}", signal.severity, signal.message);
     }
-    Ok(())
 }

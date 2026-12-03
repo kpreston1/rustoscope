@@ -17,6 +17,7 @@ rustoscope serve <pr number or url>   # starts a local server, opens the browser
 rustoscope serve --repo <path>        # defaults to the current git repo
 rustoscope serve <pr> --exclude '*_test.go'   # hide matching files (repeatable)
 rustoscope serve <pr> --no-tests      # hide test files for all supported languages
+rustoscope load <pr>                  # print the graph as JSON instead of serving
 ```
 
 ## Repository layout
@@ -40,7 +41,7 @@ src/
   resolve.rs         heuristic, import-aware call edges
   signals.rs         review signals
   review.rs          reviewed state persisted per PR
-  server/            axum JSON API + embedded frontend assets
+  server.rs          axum JSON API + embedded frontend assets (web/dist)
 queries/<lang>/      tree-sitter query files (decls.scm, calls.scm, imports.scm)
 tests/snapshots/     insta snapshots (whole-graph text renderings)
 web/                 Svelte 5 + Vite + TS frontend; web/src/generated holds ts-rs output
@@ -59,7 +60,9 @@ mise run fmt                 # cargo fmt --all
 mise run lint                # cargo clippy --all-targets -- -D warnings
 mise run test                # cargo test (filter: mise run test -- <name>)
 mise run snapshots           # rewrite insta snapshots, then review with git diff
-mise run serve -- <pr> [--repo PATH] [--exclude GLOB] [--no-tests]
+mise run serve -- <pr> [--repo PATH] [--exclude GLOB] [--no-tests] [--port N] [--no-open]
+mise run load -- <pr> [...]  # print the graph JSON instead of serving
+mise run types               # regenerate web/src/generated from src/model.rs
 mise run install             # put `rustoscope` in ~/.cargo/bin
 mise run clean-refs -- PATH  # delete refs/rustoscope/* that serve created in a repo
 ```
@@ -190,4 +193,17 @@ Gotchas:
 - After an intended change, run `mise run snapshots` and review the `.snap` diff with `git diff` before committing.
 - In CI (`CI` set) insta never writes snapshots, so a missing or stale one fails the build.
 
-_(Planned entries: how to regenerate TypeScript types.)_
+### How to regenerate TypeScript types
+
+Every type in `src/model.rs` derives `ts_rs::TS` with `#[ts(export)]`. `.cargo/config.toml` points ts-rs at `web/src/generated/` and maps `u64` to `number` (millisecond timings fit). ts-rs writes the files from generated tests, so any `cargo test` refreshes them.
+- After changing a model type, run `mise run types` and commit `web/src/generated/`.
+- `mise run check` (and CI) fails if those files are stale or new ones are untracked.
+- Doc comments on fields become JSDoc in the generated files, so keep them accurate.
+
+### Local server security (`src/server.rs`)
+
+The server binds `127.0.0.1` on a random port. Each run creates a 128-bit token, which `RandomState` seeds from the OS, so no rand crate is needed. The CLI prints the token in the URL (`?token=`). The frontend sends it as `x-rustoscope-token` on every `/api` call; without it the API answers 401.
+- **Host check.** A `Host` header other than `127.0.0.1:<port>` or `localhost:<port>` gets a 403, which stops DNS-rebinding pages from reaching the API even with a guessed port.
+- **Static assets need no token.** They contain no PR data.
+- **Missing UI.** `web/dist` is embedded with `rust-embed` (`allow_missing`), so a Rust-only build still compiles and serves a "UI not built" page.
+- **Tests.** `tests/server.rs` speaks raw HTTP over `TcpStream` to avoid an HTTP-client dependency.
