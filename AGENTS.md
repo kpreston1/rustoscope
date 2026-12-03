@@ -63,6 +63,8 @@ mise run snapshots           # rewrite insta snapshots, then review with git dif
 mise run serve -- <pr> [--repo PATH] [--exclude GLOB] [--no-tests] [--port N] [--no-open]
 mise run load -- <pr> [...]  # print the graph JSON instead of serving
 mise run types               # regenerate web/src/generated from src/model.rs
+mise run web                 # pnpm install + typecheck + build the UI into web/dist
+mise run web-dev             # Vite dev server; proxies /api to `serve --port $RUSTOSCOPE_PORT`
 mise run install             # put `rustoscope` in ~/.cargo/bin
 mise run clean-refs -- PATH  # delete refs/rustoscope/* that serve created in a repo
 ```
@@ -82,7 +84,7 @@ Every change must pass `mise run check` before it is pushed. CI (`.github/workfl
 
 Rust: tokio, axum, serde, serde_json, tree-sitter, tree-sitter-go, tree-sitter-typescript, tree-sitter-javascript, tree-sitter-rust, similar, anyhow, thiserror, rayon, rust-embed, ts-rs, clap (derive), blake3, directories, open, tower-http, tracing, tracing-subscriber, mime_guess.
 Rust dev-only: tempfile, insta.
-Frontend: svelte 5, vite, typescript, @xyflow/svelte, elkjs, CodeMirror 6 (including @codemirror/merge and language packs), Shiki if needed for highlighting.
+Frontend: svelte 5, vite, typescript, @xyflow/svelte, elkjs, CodeMirror 6 (including @codemirror/merge and language packs), Shiki if needed for highlighting. Build glue: @sveltejs/vite-plugin-svelte (the official Svelte plugin for Vite).
 
 Anything else: ask first, then add it here in the same PR.
 
@@ -207,3 +209,14 @@ The server binds `127.0.0.1` on a random port. Each run creates a 128-bit token,
 - **Static assets need no token.** They contain no PR data.
 - **Missing UI.** `web/dist` is embedded with `rust-embed` (`allow_missing`), so a Rust-only build still compiles and serves a "UI not built" page.
 - **Tests.** `tests/server.rs` speaks raw HTTP over `TcpStream` to avoid an HTTP-client dependency.
+
+### Frontend (`web/`)
+
+- **Shape.** `graph.ts` turns the snapshot into a `View`: file groups, visible declarations, "+N unchanged" chips and merged edges. `layout.ts` sends it to `layout.worker.ts`, which runs ELK. `Review.svelte` maps positions to xyflow nodes. Keep `graph.ts` pure; ids must match between the view, ELK and xyflow.
+- **Layout.** ELK `layered`, direction RIGHT, `hierarchyHandling: INCLUDE_CHILDREN`, so file groups are compound nodes and ELK returns child positions relative to the group, which is what xyflow's `parentId` expects. Node sizes are estimated from text length (no DOM measuring), so layout never waits for render.
+- **Stale layouts.** Each request gets a sequence number; replies for older requests are dropped.
+- **Folding.** Unchanged declarations in changed files fold into one chip per file. Fields and properties fold into their type's box, since they are never call targets. `View.rep` maps every snapshot node id to the item that stands for it, and edges are rewritten through it.
+- **Nodes are read-only.** Dragging and xyflow selection are off. Nodes and edges are `$derived` from positions plus the selection, so there's no `bind:nodes` state to keep in sync.
+- **Dev loop.** Run `rustoscope serve <pr> --port 7878 --no-open`, then `mise run web-dev` and open `http://localhost:5173/?token=<token from serve>`. The Vite proxy sets `changeOrigin` so the server's Host check passes.
+- **Debug vs release.** Debug builds read `web/dist` from disk, so `pnpm build` plus a reload is enough. Release builds embed it; `build.rs` reruns when `web/dist` changes.
+- **Type checks.** `tsc` checks `.ts` files only. `.svelte` files are compiled by Vite; there is no svelte-check (not an approved dependency).
