@@ -19,8 +19,8 @@ use crate::fetch::git::Git;
 use crate::filter::PathFilter;
 use crate::lang::{self, LanguageSupport};
 use crate::model::{
-    self, ChangeReason, ChangedFile, DeclKind, DeclSpan, DiffOp, Edge, ExcludedFile, Hunk, LangId,
-    LoadStats, Node, NodeState, PrCommit, PrInfo, PrSnapshot,
+    self, ChangeReason, ChangedFile, DeclKind, DeclSpan, DiffOp, Edge, ExcludedFile, FileDiff,
+    Hunk, LangId, LoadStats, Node, NodeState, PrCommit, PrInfo, PrSnapshot, SourceText,
 };
 use crate::resolve::{Fallback, SourceFile, build_edges, resolve_side};
 use crate::signals;
@@ -55,6 +55,49 @@ pub struct FileContents {
 pub struct LoadedPr {
     pub snapshot: PrSnapshot,
     pub files: Vec<FileContents>,
+    /// Text of the unchanged files that were parsed to find callers, by
+    /// path. They are identical on both sides.
+    pub context: HashMap<String, String>,
+}
+
+impl LoadedPr {
+    /// Text of `path` on one side: a changed file (head path, or base path
+    /// for renames) or a context file.
+    pub fn source(&self, path: &str, side: model::Side) -> Option<SourceText> {
+        let text = self
+            .snapshot
+            .files
+            .iter()
+            .zip(&self.files)
+            .find_map(|(f, c)| match side {
+                model::Side::Head if f.path == path => c.new.clone(),
+                model::Side::Base if f.old_path.as_deref().unwrap_or(&f.path) == path => {
+                    c.old.clone()
+                }
+                _ => None,
+            })
+            .or_else(|| self.context.get(path).cloned())?;
+        Some(SourceText {
+            path: path.to_owned(),
+            side,
+            lang: lang::for_path(path).map(|l| l.id()),
+            text,
+        })
+    }
+
+    /// Hunks of a changed file, by head path or base path.
+    pub fn diff(&self, path: &str) -> Option<FileDiff> {
+        self.snapshot
+            .files
+            .iter()
+            .zip(&self.files)
+            .find(|(f, _)| f.path == path || f.old_path.as_deref() == Some(path))
+            .map(|(f, c)| FileDiff {
+                path: f.path.clone(),
+                old_path: f.old_path.clone(),
+                hunks: c.hunks.clone(),
+            })
+    }
 }
 
 fn millis(since: Instant) -> u64 {
@@ -262,6 +305,7 @@ pub fn load_pr(opts: &LoadOptions) -> Result<LoadedPr> {
             },
         },
         files: contents,
+        context: context.into_iter().map(|c| (c.path, c.text)).collect(),
     })
 }
 
