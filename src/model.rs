@@ -1,7 +1,7 @@
 //! Types shared between the pipeline, the JSON API and (later) the frontend.
 //!
-//! Milestone (a) only defines PR metadata, changed files and diff hunks. The
-//! graph types (`Node`, `Edge`, `Signal`) arrive with milestones (b) and (c).
+//! PR metadata, changed files, diff hunks and declaration nodes. Edges and
+//! review signals arrive with milestone (c).
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,100 @@ pub struct ChangedFile {
     pub binary: bool,
     pub additions: u32,
     pub deletions: u32,
+    /// Language used to extract declarations; `None` means the file is shown
+    /// at file level only (unsupported language, binary).
+    pub lang: Option<LangId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LangId {
+    Go,
+    TypeScript,
+    Tsx,
+    JavaScript,
+    Rust,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DeclKind {
+    Function,
+    Method,
+    Class,
+    Struct,
+    Interface,
+    Trait,
+    Enum,
+    Field,
+    Property,
+    TypeAlias,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NodeState {
+    Added,
+    Removed,
+    Modified,
+    Unchanged,
+}
+
+/// Why a declaration counts as modified. A node can have several.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChangeReason {
+    /// Parameters, receiver, modifiers or other parts of the declaration
+    /// header changed.
+    SignatureChanged,
+    /// The declared return type changed (functions and methods).
+    ReturnTypeChanged,
+    /// The declared type changed (fields, properties, type aliases).
+    TypeChanged,
+    /// The body changed (ignoring whitespace-only edits). For classes,
+    /// structs, interfaces and traits this means the parts that are not
+    /// themselves members.
+    BodyChanged,
+    /// Same body, new name.
+    Renamed { from: String },
+    /// Same declaration, now in a different file.
+    Moved { from: String },
+}
+
+/// Where a declaration sits on one side (base or head) of the PR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclSpan {
+    pub path: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// 1-based, inclusive.
+    pub start_line: u32,
+    pub end_line: u32,
+    /// Declaration header with whitespace collapsed, e.g.
+    /// `func Fetch(ctx context.Context, url string) ([]byte, error)`.
+    pub signature: String,
+    /// blake3 of the whitespace-normalised body, first 16 hex chars.
+    pub body_hash: String,
+}
+
+/// A declaration the PR touches, or an unchanged one in a changed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Node {
+    /// Stable across loads: derived from language, scope, qualified name and
+    /// kind.
+    pub id: String,
+    pub kind: DeclKind,
+    pub lang: LangId,
+    pub name: String,
+    /// Name including its containers, e.g. `Server.Start` or
+    /// `fetch::Client::get`.
+    pub qualified_name: String,
+    /// Containing class/struct/trait node, when it is in the graph.
+    pub parent: Option<String>,
+    /// Head path, or base path for removed declarations.
+    pub file: String,
+    pub state: NodeState,
+    pub reasons: Vec<ChangeReason>,
+    pub base: Option<DeclSpan>,
+    pub head: Option<DeclSpan>,
+    pub lines_added: u32,
+    pub lines_removed: u32,
 }
 
 /// A changed file left out of review by an exclude pattern. Not read or diffed.
@@ -91,6 +185,8 @@ pub struct LoadStats {
     pub metadata_ms: u64,
     pub fetch_ms: u64,
     pub diff_ms: u64,
+    /// Tree-sitter parsing and declaration extraction.
+    pub parse_ms: u64,
     pub total_ms: u64,
 }
 
@@ -104,5 +200,7 @@ pub struct PrSnapshot {
     /// Changed files hidden by `exclude_patterns`.
     pub excluded: Vec<ExcludedFile>,
     pub exclude_patterns: Vec<String>,
+    /// Declarations in the changed files, with their change state.
+    pub nodes: Vec<Node>,
     pub stats: LoadStats,
 }
