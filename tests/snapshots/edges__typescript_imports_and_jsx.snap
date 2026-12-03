@@ -1,0 +1,13 @@
+---
+source: tests/edges.rs
+expression: render(&loaded)
+---
+edges:
+App -> Badge [Added, Resolved] Head web/app.tsx:4*
+ctx:Page -> formatDate [Unchanged, Resolved] Base web/page.tsx:4, Head web/page.tsx:4
+ctx:Page -> oldHelper [Unchanged, Resolved] Base web/page.tsx:4, Head web/page.tsx:4
+signals:
+High RemovedButCalled: `oldHelper` was removed but is still called at web/page.tsx:4
+High ContractChange: `formatDate` changed its signature; 1 of 1 call site not touched by this PR: web/page.tsx:4
+Medium AddedButUnused: `App` is new, but nothing in the repo calls or mentions it
+Medium AddedButUnused: `lonely` is new, but nothing in the repo calls or mentions it

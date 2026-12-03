@@ -1,0 +1,20 @@
+---
+source: tests/edges.rs
+expression: render(&load(&fixture))
+---
+edges:
+New -> helper [Added, Resolved] Head pkg/store/store.go:5*
+Store.Get -> Store.lookup [Unchanged, Resolved] Base pkg/store/store.go:7*, Head pkg/store/store.go:7*
+Three -> Store.Get [Unchanged, Inferred] Base pkg/api/c.go:7, Head pkg/api/c.go:7
+Two -> Store.Get [Unchanged, Inferred] Base pkg/api/b.go:7*, Head pkg/api/b.go:7*
+ctx:Five -> Store.Get [Unchanged, Inferred] Base pkg/api/e.go:7, Head pkg/api/e.go:7
+ctx:Four -> Store.Get [Unchanged, Inferred] Base pkg/api/d.go:7, Head pkg/api/d.go:7
+ctx:One -> Store.Get [Unchanged, Inferred] Base pkg/api/a.go:7, Head pkg/api/a.go:7
+ctx:main -> Legacy [Unchanged, Resolved] Base cmd/main.go:6, Head cmd/main.go:6
+ctx:main -> NewName [Unchanged, Resolved] Base cmd/main.go:7, Head cmd/main.go:7
+signals:
+High RemovedButCalled: `Legacy` was removed but is still called at cmd/main.go:6
+High RemovedButCalled: `NewName` was renamed from `OldName`, but 1 call site still uses the old name: cmd/main.go:7
+High ContractChange: `Store.Get` changed its signature; 4 of 5 call sites not touched by this PR: pkg/api/a.go:7, pkg/api/c.go:7, pkg/api/d.go:7, and 1 more
+Medium AddedButUnused: `Unused` is new, but nothing in the repo calls or mentions it
+Low AddedButUnused: `Store.Orphan` is new, but nothing in the repo calls or mentions it

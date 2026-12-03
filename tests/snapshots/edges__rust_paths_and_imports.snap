@@ -1,0 +1,9 @@
+---
+source: tests/edges.rs
+expression: render(&loaded)
+---
+edges:
+Config::new -> Config::default_port [Added, Resolved] Head src/config.rs:8*
+ctx:main -> Config::new [Unchanged, Resolved] Base src/main.rs:5, Head src/main.rs:5
+signals:
+High ContractChange: `Config::new` changed its signature; 1 of 1 call site not touched by this PR: src/main.rs:5
