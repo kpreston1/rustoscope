@@ -88,6 +88,11 @@ button { font: inherit; color: inherit; }
 .swatch.state-Removed { background: var(--removed); }
 .swatch.state-Modified { background: var(--modified); }
 .swatch.context { background: transparent; border: 1.5px dashed var(--unchanged); }
+.compare select {
+  width: 100%; font: inherit; padding: 5px 6px; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+}
+.since-line { margin: 6px 0 0; }
 button.link { background: none; border: 0; padding: 2px 0; color: var(--accent); cursor: pointer; display: block; }
 .signals { display: flex; flex-direction: column; gap: 6px; }
 .signal {
@@ -143,6 +148,8 @@ ul.links li { padding: 3px 0; border-bottom: 1px solid var(--border); }
 .svelte-flow { --xy-background-color: var(--bg); }
 .svelte-flow__node-decl, .svelte-flow__node-chip, .svelte-flow__node-file { transition: opacity 120ms; }
 .svelte-flow__node.dim { opacity: 0.25; }
+/* Unchanged since the compared commit. */
+.svelte-flow__node.old { opacity: 0.4; }
 .decl {
   height: 100%; display: flex; align-items: center; gap: 7px; padding: 0 10px;
   background: var(--panel); color: var(--text); border: 1px solid var(--border);

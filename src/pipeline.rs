@@ -60,6 +60,9 @@ pub struct LoadedPr {
     pub context: HashMap<String, String>,
     /// Top of the local checkout, for opening files in an editor.
     pub root: PathBuf,
+    /// Whether inline test code was skipped, so later parses (interdiff)
+    /// match the graph.
+    pub skip_test_code: bool,
 }
 
 impl LoadedPr {
@@ -320,6 +323,7 @@ pub fn load_pr(opts: &LoadOptions) -> Result<LoadedPr> {
         files: contents,
         context: context.into_iter().map(|c| (c.path, c.text)).collect(),
         root: git.root().to_path_buf(),
+        skip_test_code: opts.skip_test_code,
     })
 }
 

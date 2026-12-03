@@ -8,8 +8,8 @@ use std::net::{SocketAddr, TcpStream};
 use common::PrFixture;
 use rustoscope::fetch::gh::PrRef;
 use rustoscope::filter::PathFilter;
+use rustoscope::model::{ChangedSince, OpenResult, ReviewState};
 use rustoscope::model::{FileDiff, PrSnapshot, Side, SourceText};
-use rustoscope::model::{OpenResult, ReviewState};
 use rustoscope::pipeline::{LoadOptions, load_pr};
 use rustoscope::server::{self, ServeOptions, TOKEN_HEADER};
 
@@ -324,4 +324,91 @@ fn review_marks_survive_a_restart() {
     assert_eq!(state.marks[0].node, ids[0]);
     assert!(!state.marks[0].stale);
     running.handle.abort();
+}
+
+#[test]
+fn since_lists_nodes_changed_after_an_earlier_push() {
+    let mut first_push = String::new();
+    let fixture = PrFixture::new(
+        34,
+        &[(
+            "pkg/a.go",
+            b"package pkg\n\nfunc A() int { return 1 }\n\nfunc B() int { return 1 }\n",
+        )],
+        |work| {
+            // First push: A changes and C is added.
+            common::write(
+                work,
+                "pkg/a.go",
+                "package pkg\n\nfunc A() int { return 2 }\n\nfunc B() int { return 1 }\n\nfunc C() int { return 3 }\n",
+            );
+            common::git(work, &["add", "-A"]);
+            common::git(work, &["commit", "-q", "-m", "first push"]);
+            first_push = common::git(work, &["rev-parse", "HEAD"]);
+            // Second push: B changes and D is added; A and C stay as they were.
+            common::write(
+                work,
+                "pkg/a.go",
+                "package pkg\n\nfunc A() int { return 2 }\n\nfunc B() int { return 2 }\n\nfunc C() int { return 3 }\n\nfunc D() int { return 4 }\n",
+            );
+        },
+    );
+    let loaded = load_pr(&LoadOptions {
+        repo: fixture.clone.clone(),
+        pr: PrRef::Number(fixture.number),
+        remote: "origin".into(),
+        gh: fixture.fake_gh(None),
+        exclude: PathFilter::default(),
+        skip_test_code: false,
+    })
+    .unwrap();
+    let id = |name: &str| {
+        loaded
+            .snapshot
+            .nodes
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let mut expected = vec![id("B"), id("D")];
+    expected.sort();
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let running = runtime
+        .block_on(server::start(loaded, ServeOptions::default()))
+        .unwrap();
+    let (addr, token) = (running.addr, running.token.clone());
+
+    let reply = get(
+        addr,
+        &format!("/api/since?sha={first_push}"),
+        None,
+        Some(&token),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let since: ChangedSince = serde_json::from_str(&reply.body).unwrap();
+    assert!(since.available);
+    assert_eq!(
+        since.nodes, expected,
+        "only B and D changed after the first push"
+    );
+
+    // Cached second answer is the same.
+    let again = get(
+        addr,
+        &format!("/api/since?sha={first_push}"),
+        None,
+        Some(&token),
+    );
+    assert_eq!(again.body, reply.body);
+
+    let missing = get(addr, "/api/since?sha=deadbeef", None, Some(&token));
+    let missing: ChangedSince = serde_json::from_str(&missing.body).unwrap();
+    assert!(!missing.available);
+    assert!(missing.nodes.is_empty());
+
+    let bad = get(addr, "/api/since?sha=HEAD~1", None, Some(&token));
+    assert_eq!(bad.status, 400);
 }

@@ -10,6 +10,7 @@ pub mod editor;
 pub mod extract;
 pub mod fetch;
 pub mod filter;
+pub mod interdiff;
 pub mod lang;
 pub mod model;
 pub mod pipeline;

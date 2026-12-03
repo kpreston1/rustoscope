@@ -8,6 +8,7 @@
 //! - Requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`
 //!   are refused, which blocks DNS-rebinding attacks.
 
+use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -28,7 +29,8 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use crate::model::{OpenRequest, OpenResult, ReviewUpdate, Side};
+use crate::interdiff;
+use crate::model::{ChangedSince, OpenRequest, OpenResult, ReviewUpdate, Side};
 use crate::pipeline::LoadedPr;
 use crate::review::ReviewStore;
 
@@ -49,6 +51,8 @@ struct AppState {
     port: u16,
     editor: Option<String>,
     review: Mutex<ReviewStore>,
+    /// `/api/since` results by commit; the head never changes while serving.
+    since: Mutex<HashMap<String, ChangedSince>>,
 }
 
 /// How to serve.
@@ -105,6 +109,7 @@ pub async fn start(loaded: LoadedPr, opts: ServeOptions) -> Result<Running> {
         port: addr.port(),
         editor: opts.editor,
         review: Mutex::new(review),
+        since: Mutex::new(HashMap::new()),
     });
     let app = router(state);
     let handle = tokio::spawn(async move {
@@ -128,6 +133,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/diff", get(diff))
         .route("/open", post(open_in_editor))
         .route("/review", get(review_state).post(update_review))
+        .route("/since", get(since))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .nest("/api", api)
@@ -298,6 +304,39 @@ async fn update_review(
     let head = &state.loaded.snapshot.pr.head_sha;
     match store.set(&picked, update.reviewed, head) {
         Ok(()) => review_json(&state, &store),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SinceQuery {
+    sha: String,
+}
+
+/// Nodes changed between an earlier commit and the head. Parsing runs on a
+/// blocking thread; results are cached per commit.
+async fn since(State(state): State<Arc<AppState>>, Query(q): Query<SinceQuery>) -> Response {
+    if !interdiff::is_commit_id(&q.sha) {
+        return error(StatusCode::BAD_REQUEST, "sha must be a hex commit id");
+    }
+    if let Some(hit) = state.since.lock().ok().and_then(|c| c.get(&q.sha).cloned()) {
+        return json(serde_json::to_vec(&hit).unwrap_or_default());
+    }
+    let worker = Arc::clone(&state);
+    let sha = q.sha.clone();
+    let result =
+        tokio::task::spawn_blocking(move || interdiff::changed_since(&worker.loaded, &sha)).await;
+    match result {
+        Ok(Ok(changed)) => {
+            // A missing commit may be fetched later, so only cache hits.
+            if changed.available
+                && let Ok(mut cache) = state.since.lock()
+            {
+                cache.insert(q.sha, changed.clone());
+            }
+            json(serde_json::to_vec(&changed).unwrap_or_default())
+        }
+        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

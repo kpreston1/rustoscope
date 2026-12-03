@@ -21,7 +21,8 @@
   import { layout, type Positions } from "./layout";
   import Rail from "./Rail.svelte";
   import CodePanel from "./CodePanel.svelte";
-  import { loadReview, openInEditor, setReviewed } from "./api";
+  import { loadReview, loadSince, openInEditor, setReviewed } from "./api";
+  import type { ChangedSince } from "./generated/ChangedSince";
   import type { ReviewMark } from "./generated/ReviewMark";
   import type { ReviewState } from "./generated/ReviewState";
 
@@ -46,9 +47,49 @@
     marks = new Map(r.marks.map((m) => [m.node, m]));
     savedTo = r.saved_to;
   }
-  loadReview().then(applyReview, (err: Error) => notify(`Could not load review marks: ${err.message}`, true));
+  loadReview().then(
+    (r) => {
+      applyReview(r);
+      // Open on "new since my last review" when there is something new.
+      if (compare === null && lastReviewSha) compare = lastReviewSha;
+    },
+    (err: Error) => notify(`Could not load review marks: ${err.message}`, true),
+  );
   /** Reviewed and unchanged since. */
   const done = $derived(new Set([...marks.values()].filter((m) => !m.stale).map((m) => m.node)));
+
+  // Interdiff: compare the head with an earlier commit and fade what has
+  // not changed since. `null` compares with the base (the whole PR).
+  let compare: string | null = $state(null);
+  let since: ChangedSince | null = $state.raw(null);
+  let sinceLoading = $state(false);
+  /** Head the reviewer last marked at, if it is not the current head. */
+  const lastReviewSha = $derived.by(() => {
+    let last: ReviewMark | null = null;
+    for (const m of marks.values()) if (!last || m.reviewed_at_ms > last.reviewed_at_ms) last = m;
+    return last && last.head_sha !== snapshot.pr.head_sha ? last.head_sha : null;
+  });
+  $effect(() => {
+    const sha = compare;
+    since = null;
+    if (!sha) return;
+    sinceLoading = true;
+    loadSince(sha).then(
+      (r) => {
+        if (compare !== sha) return;
+        since = r;
+        sinceLoading = false;
+        if (!r.available) notify(`Commit ${sha.slice(0, 7)} is not in the local repository; showing the whole PR.`, true);
+      },
+      (err: Error) => {
+        if (compare !== sha) return;
+        sinceLoading = false;
+        notify(`Could not compare with ${sha.slice(0, 7)}: ${err.message}`, true);
+      },
+    );
+  });
+  /** Nodes changed since `compare`; null when showing the whole PR. */
+  const fresh = $derived(since?.available ? new Set(since.nodes) : null);
 
   const view = $derived(buildView(snapshot, filters, expanded, done));
   const nodeById = $derived(new Map(snapshot.nodes.map((n) => [n.id, n])));
@@ -124,13 +165,19 @@
         const b = p.get(item.id);
         if (!b) continue;
         const dim = focus !== null && !focus.ids.has(item.id);
+        // Unchanged since the compared commit: a type counts as changed when
+        // one of its folded fields did.
+        const old =
+          fresh !== null &&
+          (item.type === "chip" ||
+            (!item.node.context && !fresh.has(item.id) && !item.members.some((m) => fresh.has(m.id))));
         const base = {
           id: item.id,
           parentId: g.id,
           position: { x: b.x, y: b.y },
           width: item.width,
           height: item.height,
-          class: [dim && "dim", focus?.item === item.id && "focused"],
+          class: [dim && "dim", !dim && old && "old", focus?.item === item.id && "focused"],
         };
         out.push(
           item.type === "decl"
@@ -271,6 +318,10 @@
     return out;
   });
 
+  /** What j/k walk: the review order, narrowed to nodes changed since the
+   * compared commit. */
+  const walk = $derived(fresh ? order.filter((id) => fresh.has(id)) : order);
+
   const progress = $derived({
     total: order.length,
     done: order.filter((id) => done.has(id)).length,
@@ -279,14 +330,15 @@
 
   /** Next node in review order, skipping reviewed ones while any remain. */
   function step(delta: number) {
-    const n = order.length;
+    const list = walk;
+    const n = list.length;
     if (n === 0) return;
-    const at = selected ? order.indexOf(selected) : -1;
-    const skipDone = progress.done < n;
+    const at = selected ? list.indexOf(selected) : -1;
+    const skipDone = list.some((id) => !done.has(id));
     for (let i = 1; i <= n; i++) {
       const idx = at < 0 ? (delta > 0 ? i - 1 : n - i) : (((at + delta * i) % n) + n) % n;
-      if (!skipDone || !done.has(order[idx])) {
-        reveal(order[idx]);
+      if (!skipDone || !done.has(list[idx])) {
+        reveal(list[idx]);
         return;
       }
     }
@@ -300,7 +352,7 @@
     const reviewed = !mark || mark.stale;
     try {
       applyReview(await setReviewed([id], reviewed));
-      if (reviewed && selected === id && order.includes(id)) step(1);
+      if (reviewed && selected === id && walk.includes(id)) step(1);
     } catch (err) {
       notify(`Could not save the review mark: ${(err as Error).message}`, true);
     }
@@ -358,7 +410,20 @@
 <svelte:window {onkeydown} />
 
 <div class="review" class:code-open={codeOpen && selectedNode}>
-  <Rail {snapshot} bind:filters {expanded} {layoutMs} {progress} {done} {savedTo} onselect={reveal} />
+  <Rail
+    {snapshot}
+    bind:filters
+    bind:compare
+    {expanded}
+    {layoutMs}
+    {progress}
+    {done}
+    {savedTo}
+    {lastReviewSha}
+    changedSince={fresh ? walk.length : null}
+    {sinceLoading}
+    onselect={reveal}
+  />
   <main class="canvas" class:with-code={codeOpen && selectedNode}>
     {#if layoutError}
       <div class="banner error">Layout failed: {layoutError}</div>
@@ -404,7 +469,7 @@
       <div class="help" role="dialog" aria-label="Keyboard shortcuts">
         <h3>Keyboard</h3>
         <dl>
-          <dt>j / k</dt><dd>next / previous unreviewed declaration (flagged first)</dd>
+          <dt>j / k</dt><dd>next / previous unreviewed declaration (flagged first; only changed ones when comparing)</dd>
           <dt>/</dt><dd>search</dd>
           <dt>Enter</dt><dd>show / hide code</dd>
           <dt>e</dt><dd>open in editor</dd>
