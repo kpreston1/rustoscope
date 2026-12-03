@@ -68,6 +68,10 @@ struct ServeArgs {
     /// installed, else the OS opener.
     #[arg(long, env = "RUSTOSCOPE_EDITOR")]
     editor: Option<String>,
+    /// Where review marks are saved. Default: the platform data folder
+    /// (e.g. ~/Library/Application Support/rustoscope on macOS).
+    #[arg(long, env = "RUSTOSCOPE_DATA_DIR")]
+    data_dir: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -107,9 +111,16 @@ fn serve(args: ServeArgs) -> Result<()> {
     let number = loaded.snapshot.pr.number;
     let runtime = tokio::runtime::Runtime::new().context("starting the async runtime")?;
     runtime.block_on(async {
+        let data_dir = args.data_dir.or_else(|| {
+            directories::ProjectDirs::from("", "", "rustoscope").map(|d| d.data_dir().to_path_buf())
+        });
+        if data_dir.is_none() {
+            eprintln!("rustoscope: no data folder found; review marks last only until exit");
+        }
         let options = server::ServeOptions {
             port: args.port,
             editor: args.editor,
+            data_dir,
         };
         let running = server::start(loaded, options).await?;
         let url = running.url();

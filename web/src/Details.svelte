@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Edge } from "./generated/Edge";
+  import type { ReviewMark } from "./generated/ReviewMark";
   import type { Node } from "./generated/Node";
   import type { PrSnapshot } from "./generated/PrSnapshot";
   import { neighbours, reasonText } from "./graph";
@@ -12,6 +13,8 @@
     oncode,
     onopen,
     codeOpen,
+    mark,
+    ontoggle,
   }: {
     snapshot: PrSnapshot;
     node: Node;
@@ -20,7 +23,17 @@
     oncode: () => void;
     onopen: () => void;
     codeOpen: boolean;
+    mark: ReviewMark | null;
+    ontoggle: () => void;
   } = $props();
+
+  function ago(ms: number) {
+    const s = Math.max(0, (Date.now() - ms) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+    return new Date(ms).toLocaleDateString();
+  }
 
   const byId = $derived(new Map(snapshot.nodes.map((n) => [n.id, n])));
   const links = $derived(neighbours(snapshot, node.id));
@@ -85,9 +98,22 @@
   </header>
 
   <div class="actions">
+    <button class="small" class:primary={!mark || mark.stale} onclick={ontoggle}>
+      {!mark ? "Mark reviewed" : mark.stale ? "Review again" : "Unmark"} <kbd>r</kbd>
+    </button>
     <button class="small" onclick={oncode}>{codeOpen ? "Hide code" : "View code"} <kbd>↵</kbd></button>
     <button class="small" onclick={onopen} disabled={!node.head}>Open in editor <kbd>e</kbd></button>
   </div>
+
+  {#if mark}
+    <div class="review-line" class:stale={mark.stale}>
+      {#if mark.stale}
+        Changed since you reviewed it ({ago(mark.reviewed_at_ms)}, at {mark.head_sha.slice(0, 7)}).
+      {:else}
+        ✓ Reviewed {ago(mark.reviewed_at_ms)} at {mark.head_sha.slice(0, 7)}.
+      {/if}
+    </div>
+  {/if}
 
   {#each signals as s (s.kind)}
     <div class="signal-box sev-{s.severity}">{s.message}</div>

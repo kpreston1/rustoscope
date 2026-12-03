@@ -11,6 +11,8 @@ import type { Severity } from "./generated/Severity";
 export type Filters = Record<NodeState, boolean> & {
   /** Callers in files the PR does not change. */
   context: boolean;
+  /** Declarations already reviewed (and unchanged since). */
+  reviewed: boolean;
 };
 
 export const defaultFilters = (): Filters => ({
@@ -19,6 +21,7 @@ export const defaultFilters = (): Filters => ({
   Modified: true,
   Unchanged: true,
   context: true,
+  reviewed: true,
 });
 
 export type Item =
@@ -62,7 +65,13 @@ function declWidth(n: Node): number {
 
 const STATE_RANK: Record<EdgeState, number> = { Removed: 0, Added: 1, Unchanged: 2 };
 
-export function buildView(s: PrSnapshot, filters: Filters, expanded: Set<string>): View {
+/** `reviewed`: ids marked reviewed and not stale; hidden when the filter is off. */
+export function buildView(
+  s: PrSnapshot,
+  filters: Filters,
+  expanded: Set<string>,
+  reviewed: Set<string> = new Set(),
+): View {
   const byFile = new Map<string, Node[]>();
   for (const n of s.nodes) {
     let list = byFile.get(n.file);
@@ -93,6 +102,7 @@ export function buildView(s: PrSnapshot, filters: Filters, expanded: Set<string>
     for (const n of nodes) {
       if (isMember(n)) continue;
       if (!n.context && !filters[n.state]) continue;
+      if (!filters.reviewed && reviewed.has(n.id)) continue;
       // Unchanged declarations of changed files fold into one chip; context
       // nodes are callers and always shown.
       if (n.state === "Unchanged" && !n.context && !expanded.has(path)) {

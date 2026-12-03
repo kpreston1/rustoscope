@@ -5,6 +5,7 @@ import type { FileDiff } from "./generated/FileDiff";
 import type { OpenRequest } from "./generated/OpenRequest";
 import type { OpenResult } from "./generated/OpenResult";
 import type { PrSnapshot } from "./generated/PrSnapshot";
+import type { ReviewState } from "./generated/ReviewState";
 import type { Side } from "./generated/Side";
 import type { SourceText } from "./generated/SourceText";
 
@@ -74,4 +75,13 @@ export const openInEditor = (req: OpenRequest) =>
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(req),
+  });
+
+export const loadReview = () => get<ReviewState>("/api/review");
+
+export const setReviewed = (nodes: string[], reviewed: boolean) =>
+  call<ReviewState>("/api/review", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ nodes, reviewed }),
   });

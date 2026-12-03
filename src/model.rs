@@ -362,3 +362,34 @@ pub struct OpenResult {
     /// may differ from what the graph shows.
     pub warning: Option<String>,
 }
+
+/// A declaration the reviewer marked as reviewed (`GET /api/review`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReviewMark {
+    pub node: String,
+    /// Unix time in milliseconds.
+    pub reviewed_at_ms: u64,
+    /// PR head when the mark was made.
+    pub head_sha: String,
+    /// The declaration changed since it was marked (a later push edited its
+    /// signature or body, or its base side moved).
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReviewState {
+    /// Marks for nodes in the current graph.
+    pub marks: Vec<ReviewMark>,
+    /// Where the marks are saved; `None` when they only live in memory.
+    pub saved_to: Option<String>,
+}
+
+/// Mark or unmark nodes (`POST /api/review`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReviewUpdate {
+    pub nodes: Vec<String>,
+    pub reviewed: bool,
+}
