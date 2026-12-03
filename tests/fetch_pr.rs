@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use common::PrFixture;
 use rustoscope::fetch::gh::PrRef;
+use rustoscope::filter::{PathFilter, TEST_PATTERNS};
 use rustoscope::model::{ChangedFile, DiffOp, FileStatus};
 use rustoscope::pipeline::{LoadOptions, LoadedPr, load_pr};
 
@@ -14,6 +15,7 @@ fn options(fixture: &PrFixture, gh: PathBuf) -> LoadOptions {
         pr: PrRef::Number(fixture.number),
         remote: "origin".into(),
         gh,
+        exclude: PathFilter::default(),
     }
 }
 
@@ -185,6 +187,88 @@ fn missing_head_after_fetch_suggests_force_push() {
     assert!(msg.contains("force-pushed"), "{msg}");
 }
 
+fn go_fixture() -> PrFixture {
+    PrFixture::new(
+        9,
+        &[
+            (
+                "app/handler/handler.go",
+                b"package handler\n\nfunc A() {}\n",
+            ),
+            (
+                "app/handler/handler_test.go",
+                b"package handler\n\nfunc TestA(t *testing.T) {}\n",
+            ),
+            ("app/latest.go", b"package app\n"),
+        ],
+        |work| {
+            common::write(
+                work,
+                "app/handler/handler.go",
+                "package handler\n\nfunc A() { B() }\n\nfunc B() {}\n",
+            );
+            common::write(
+                work,
+                "app/handler/handler_test.go",
+                "package handler\n\nfunc TestA(t *testing.T) { A() }\n",
+            );
+            common::write(work, "app/handler/new_test.go", "package handler\n");
+            common::write(work, "app/handler/testdata/golden.json", "{}\n");
+            common::write(work, "app/latest.go", "package app\n\nvar V = 1\n");
+        },
+    )
+}
+
+#[test]
+fn exclude_pattern_hides_go_test_files() {
+    let fixture = go_fixture();
+    let mut opts = options(&fixture, fixture.fake_gh(None));
+    opts.exclude = PathFilter::new(&["*_test.go"]).unwrap();
+    let loaded = load_pr(&opts).unwrap();
+    let snap = &loaded.snapshot;
+
+    let kept: Vec<_> = snap.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        kept,
+        [
+            "app/handler/handler.go",
+            "app/handler/testdata/golden.json",
+            "app/latest.go"
+        ]
+    );
+    assert_eq!(loaded.files.len(), kept.len());
+
+    let hidden: Vec<_> = snap
+        .excluded
+        .iter()
+        .map(|f| (f.path.as_str(), f.status))
+        .collect();
+    assert_eq!(
+        hidden,
+        [
+            ("app/handler/handler_test.go", FileStatus::Modified),
+            ("app/handler/new_test.go", FileStatus::Added),
+        ]
+    );
+    assert_eq!(snap.exclude_patterns, ["*_test.go"]);
+}
+
+#[test]
+fn test_presets_also_hide_testdata() {
+    let fixture = go_fixture();
+    let mut opts = options(&fixture, fixture.fake_gh(None));
+    opts.exclude = PathFilter::new(TEST_PATTERNS).unwrap();
+    let loaded = load_pr(&opts).unwrap();
+    let kept: Vec<_> = loaded
+        .snapshot
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(kept, ["app/handler/handler.go", "app/latest.go"]);
+    assert_eq!(loaded.snapshot.excluded.len(), 3);
+}
+
 #[test]
 fn not_a_git_repo_is_a_clear_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -193,6 +277,7 @@ fn not_a_git_repo_is_a_clear_error() {
         pr: PrRef::Number(1),
         remote: "origin".into(),
         gh: "gh".into(),
+        exclude: PathFilter::default(),
     })
     .unwrap_err();
     assert!(format!("{err:#}").contains("not inside a git repository"));

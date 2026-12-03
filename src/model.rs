@@ -51,6 +51,13 @@ pub struct ChangedFile {
     pub deletions: u32,
 }
 
+/// A changed file left out of review by an exclude pattern. Not read or diffed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcludedFile {
+    pub path: String,
+    pub status: FileStatus,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiffOp {
     Context,
@@ -92,6 +99,10 @@ pub struct LoadStats {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrSnapshot {
     pub pr: PrInfo,
+    /// Changed files under review.
     pub files: Vec<ChangedFile>,
+    /// Changed files hidden by `exclude_patterns`.
+    pub excluded: Vec<ExcludedFile>,
+    pub exclude_patterns: Vec<String>,
     pub stats: LoadStats,
 }

@@ -15,6 +15,8 @@ Usage (target):
 ```
 rustoscope serve <pr number or url>   # starts a local server, opens the browser
 rustoscope serve --repo <path>        # defaults to the current git repo
+rustoscope serve <pr> --exclude '*_test.go'   # hide matching files (repeatable)
+rustoscope serve <pr> --no-tests      # hide test files for all supported languages
 ```
 
 ## Repository layout
@@ -51,7 +53,7 @@ mise run check               # format check, lint, tests: exactly what CI runs
 mise run fmt                 # cargo fmt --all
 mise run lint                # cargo clippy --all-targets -- -D warnings
 mise run test                # cargo test (filter: mise run test -- <name>)
-mise run serve -- <pr> [--repo PATH]
+mise run serve -- <pr> [--repo PATH] [--exclude GLOB] [--no-tests]
 mise run install             # put `rustoscope` in ~/.cargo/bin
 mise run clean-refs -- PATH  # delete refs/rustoscope/* that serve created in a repo
 ```
@@ -119,6 +121,10 @@ Use `PrFixture::new(number, base_files, |work| { /* edit the head tree */ })` fr
 ### mise and Rust
 
 mise installs Rust through rustup into the usual `~/.rustup` and `~/.cargo`, so `cargo` resolves to the rustup proxy and mise selects the pinned toolchain per directory. Bump Rust by editing `mise.toml`, not with `rustup default`. Task scripts that need arguments declare them with `usage = 'arg ...'` and read `${usage_<name>}` (see `clean-refs`). Avoid `xargs` without input guards: GNU xargs runs the command once on empty input.
+
+### Excluding files
+
+`src/filter.rs` has a small hand-written glob matcher (`*`, `?`, `**`, gitignore-style: no `/` means "file name anywhere"), so no glob crate was needed. Excluded files are filtered out before any blob is read and are listed in `PrSnapshot::excluded`, so the reviewer can still see what was hidden. When a language is added, add its test-file patterns to `TEST_PATTERNS`. Inline tests (Rust `#[cfg(test)]` modules) can't be excluded by path; that needs the tree-sitter stage.
 
 ### Choosing the diff base
 
