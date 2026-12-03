@@ -48,6 +48,18 @@ run = "cargo test"
 description = "Performance budget: cold load of a 30-file PR in a release build (RUSTOSCOPE_PERF_KEEP=1 keeps the fixture to serve)"
 run = "cargo test --release --test perf -- --ignored --nocapture"
 
+[tasks.screenshots]
+description = "Retake the README screenshots from a running `serve` (needs Google Chrome): mise run screenshots -- <url>"
+usage = 'arg "<url>" help="URL printed by rustoscope serve, with ?token="'
+run = '''
+set -eu
+tmp=$(mktemp -d)
+node scripts/screenshots.mjs "${usage_url}" "$tmp"
+for f in graph code; do sips -s format png --resampleWidth 1800 "$tmp/$f.png" --out "docs/$f.png" >/dev/null; done
+rm -rf "$tmp"
+echo "wrote docs/graph.png docs/code.png"
+'''
+
 [tasks.types]
 description = "Regenerate web/src/generated TypeScript types from src/model.rs"
 run = "cargo test --lib export_bindings"

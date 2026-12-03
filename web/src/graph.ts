@@ -58,9 +58,24 @@ export const chipId = (path: string) => `chip:${path}`;
 const DECL_HEIGHT = 40;
 const CHIP_HEIGHT = 28;
 
-/** Rough text width so ELK can size nodes without measuring the DOM. */
-function declWidth(n: Node): number {
-  return Math.min(360, Math.max(150, n.qualified_name.length * 7.4 + 64));
+/**
+ * Rough width so ELK can size nodes without measuring the DOM: the name plus
+ * everything else on the row (kind label, line counts, field count, signal
+ * badge). Room for the review tick is always kept, so marking a node never
+ * changes the layout. Very long names are still cut with an ellipsis.
+ */
+function declWidth(n: Node, members: number, flagged: boolean): number {
+  const GAP = 7;
+  const chars = (text: string, px: number) => text.length * px + GAP;
+  const kind = n.kind === "Function" ? "fn" : n.kind;
+  let w = 10 + 10 + 5; // padding and borders
+  w += chars(kind, 7);
+  w += chars(n.qualified_name, 7.4);
+  if (n.lines_added || n.lines_removed) w += chars(`+${n.lines_added}-${n.lines_removed}`, 6.8);
+  if (members) w += chars(`${members} fields·0Δ`, 6.5);
+  if (flagged) w += 16 + GAP;
+  w += 16 + GAP; // review tick
+  return Math.round(Math.min(420, Math.max(150, w)));
 }
 
 const STATE_RANK: Record<EdgeState, number> = { Removed: 0, Added: 1, Unchanged: 2 };
@@ -83,6 +98,7 @@ export function buildView(
   // call targets, and listing them separately buries the functions.
   const ids = new Set(s.nodes.map((n) => n.id));
   const members = new Map<string, Node[]>();
+  const flagged = new Set(s.signals.map((g) => g.node));
   for (const n of s.nodes) {
     if ((n.kind === "Field" || n.kind === "Property") && n.parent && ids.has(n.parent)) {
       let list = members.get(n.parent);
@@ -115,7 +131,7 @@ export function buildView(
         id: n.id,
         node: n,
         members: members.get(n.id) ?? [],
-        width: declWidth(n),
+        width: declWidth(n, members.get(n.id)?.length ?? 0, flagged.has(n.id)),
         height: DECL_HEIGHT,
       });
       rep.set(n.id, n.id);

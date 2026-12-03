@@ -49,6 +49,8 @@ src/
 queries/<lang>/      tree-sitter query files (decls.scm, calls.scm, imports.scm)
 tests/snapshots/     insta snapshots (whole-graph text renderings)
 web/                 Svelte 5 + Vite + TS frontend; web/src/generated holds ts-rs output
+docs/                README screenshots (mise run screenshots)
+scripts/             dev scripts run by mise tasks (screenshots.mjs)
 tests/               integration tests; tests/fixtures builds tiny git repos
 ```
 
@@ -72,6 +74,7 @@ mise run web-dev             # Vite dev server; proxies /api to `serve --port $R
 mise run install             # put `rustoscope` in ~/.cargo/bin
 mise run clean-refs -- PATH  # delete refs/rustoscope/* that serve created in a repo
 mise run perf                # performance budget test (release build, ignored by `cargo test`)
+mise run screenshots -- URL  # retake docs/*.png from a running serve (needs Google Chrome)
 ```
 
 Every change must pass `mise run check` before it is pushed. CI (`.github/workflows/ci.yml`) installs the same tools with `jdx/mise-action` and runs `mise run check` on every PR. When adding a new routine command (e.g. the web build), add a mise task for it in the same PR and list it here.
@@ -242,6 +245,8 @@ The server binds `127.0.0.1` on a random port. Each run creates a 128-bit token,
 - **Scrolling CodeMirror on open.** Pass `scrollTo` to the `EditorView` constructor. A `dispatch` right after construction (even in `requestAnimationFrame`) doesn't scroll reliably, because the editor has no size yet and frames don't run in a hidden tab.
 - **Keyboard.** Shortcuts live in `Review.svelte`'s window `keydown` handler and are ignored while typing in an input or the editor. The `j`/`k` order is signals first, then changed declarations by file and line.
 - **Browser checks.** The in-app browser's screenshots can lag behind the page; check state with `javascript_tool` (DOM queries, dispatching `keydown` on `document.body`) rather than trusting a screenshot.
+- **Node widths.** `graph.ts::declWidth` estimates everything on a box's row (kind label, name, line counts, field count, signal badge) plus a fixed slot for the review tick, so marking a node never changes the layout. Estimating only the name made short names like `extract` render as `extr…` once the counts and badge were added.
+- **README screenshots.** Taken from this repo's own PR #6 (public, has signals) with `mise run screenshots -- <url>`. `scripts/screenshots.mjs` drives headless Chrome over CDP with Node's built-in WebSocket; the in-app browser's screenshots are downscaled to the pane width, so they're too small for docs. Retake them when the UI changes visibly.
 - **Type checks.** `tsc` checks `.ts` files only. `.svelte` files are compiled by Vite; there is no svelte-check (not an approved dependency).
 
 ### Review marks (`src/review.rs`)
