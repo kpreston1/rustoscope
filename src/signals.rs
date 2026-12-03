@@ -129,9 +129,14 @@ pub fn compute(nodes: &[Node], edges: &[Edge], cx: &Context<'_>) -> Vec<Signal> 
             };
             let total = plural(calls.len(), "call site", "call sites");
             let (severity, message) = if not_updated.is_empty() {
+                let updated = if calls.len() == 1 {
+                    "its only call site was updated in this PR".to_owned()
+                } else {
+                    format!("all {total} were updated in this PR")
+                };
                 (
                     Severity::Medium,
-                    format!("`{q}` changed its {what}; all {total} were updated in this PR"),
+                    format!("`{q}` changed its {what}; {updated}"),
                 )
             } else {
                 (
