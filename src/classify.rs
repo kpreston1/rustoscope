@@ -26,6 +26,8 @@ pub struct FileDecls<'a> {
 #[derive(Clone, Copy)]
 struct Entry<'a> {
     file: usize,
+    /// Position in the file's declaration list.
+    index: usize,
     path: &'a str,
     lang: LangId,
     scope: &'a str,
@@ -70,12 +72,13 @@ fn entries<'a>(files: &'a [FileDecls<'a>], scopes: &'a [String], head: bool) -> 
             (f.base, f.base_lang, f.old_path.unwrap_or(f.path))
         };
         let Some(lang) = lang else { continue };
-        for decl in decls {
+        for (index, decl) in decls.iter().enumerate() {
             let n = seen
                 .entry((&scopes[i], &decl.qualified_name, decl.kind))
                 .or_default();
             out.push(Entry {
                 file: i,
+                index,
                 path,
                 lang,
                 scope: &scopes[i],
@@ -120,6 +123,21 @@ fn count_lines(hunks: &[Hunk], op: DiffOp, start: u32, end: u32) -> u32 {
 fn node_id(scope: &str, qualified: &str, kind: DeclKind, ordinal: usize) -> String {
     let id = blake3::hash(format!("{scope}\0{qualified}\0{kind:?}\0{ordinal}").as_bytes());
     format!("n{}", &id.to_hex()[..12])
+}
+
+/// Id for a declaration in a file the PR does not change. Keyed by path so
+/// it can never collide with a changed-file node of the same scope.
+pub fn context_node_id(path: &str, qualified: &str, kind: DeclKind, ordinal: usize) -> String {
+    node_id(&format!("context:{path}"), qualified, kind, ordinal)
+}
+
+/// Nodes plus, for each side, which node every declaration belongs to.
+pub struct Classified {
+    pub nodes: Vec<Node>,
+    /// `(file index, declaration index)` on the base side -> node id.
+    pub base_ids: HashMap<(usize, usize), String>,
+    /// `(file index, declaration index)` on the head side -> node id.
+    pub head_ids: HashMap<(usize, usize), String>,
 }
 
 fn without_name(signature: &str, name: &str) -> String {
@@ -172,7 +190,7 @@ fn reasons(base: &Entry<'_>, head: &Entry<'_>) -> Vec<ChangeReason> {
 }
 
 /// Builds graph nodes for every declaration in the changed files.
-pub fn build_nodes(files: &[FileDecls<'_>]) -> Vec<Node> {
+pub fn build_nodes(files: &[FileDecls<'_>]) -> Classified {
     let scopes: Vec<String> = files.iter().map(|f| f.lang.scope(f.path)).collect();
     let base = entries(files, &scopes, false);
     let head = entries(files, &scopes, true);
@@ -260,6 +278,8 @@ pub fn build_nodes(files: &[FileDecls<'_>]) -> Vec<Node> {
         }
     }
 
+    let mut base_ids = HashMap::new();
+    let mut head_ids = HashMap::new();
     let mut nodes: Vec<Node> = pairs
         .into_iter()
         .map(|(b, h)| {
@@ -283,8 +303,15 @@ pub fn build_nodes(files: &[FileDecls<'_>]) -> Vec<Node> {
                 _ => (NodeState::Removed, Vec::new()),
             };
             let d = primary.decl;
+            let id = node_id(primary.scope, &d.qualified_name, d.kind, primary.ordinal);
+            if let Some(b) = b {
+                base_ids.insert((b.file, b.index), id.clone());
+            }
+            if let Some(h) = h {
+                head_ids.insert((h.file, h.index), id.clone());
+            }
             Node {
-                id: node_id(primary.scope, &d.qualified_name, d.kind, primary.ordinal),
+                id,
                 kind: d.kind,
                 lang: primary.lang,
                 name: d.name.clone(),
@@ -311,6 +338,7 @@ pub fn build_nodes(files: &[FileDecls<'_>]) -> Vec<Node> {
                 }),
                 base: b.map(span),
                 head: h.map(span),
+                context: false,
             }
         })
         .collect();
@@ -357,5 +385,9 @@ pub fn build_nodes(files: &[FileDecls<'_>]) -> Vec<Node> {
             .map_or(0, |s| s.start_byte)
     };
     nodes.sort_by(|a, b| a.file.cmp(&b.file).then(start(a).cmp(&start(b))));
-    nodes
+    Classified {
+        nodes,
+        base_ids,
+        head_ids,
+    }
 }
