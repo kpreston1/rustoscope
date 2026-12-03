@@ -1,0 +1,68 @@
+# Tools and tasks for working on Rustoscope.
+#
+#   mise install      install every tool below (first run, or after a bump)
+#   mise tasks        list the tasks
+#   mise run check    what CI runs: format check, lint, tests
+#
+# Rust is installed through rustup (into ~/.rustup and ~/.cargo); mise pins
+# the version for this repo. Node and pnpm are for the web UI (milestone d).
+
+[tools]
+rust = { version = "1.100.1", components = "clippy,rustfmt" }
+node = "24.23.0"
+pnpm = "10.34.9"
+# Newer gh supports `gh pr view --json baseRefOid`, saving an API call per load.
+gh = "2.106.0"
+
+[tasks.setup]
+description = "Install tools and download Rust dependencies"
+run = ["mise install", "cargo fetch"]
+
+[tasks.build]
+description = "Build a debug binary"
+run = "cargo build"
+
+[tasks.release]
+description = "Build an optimized binary at target/release/rustoscope"
+run = "cargo build --release"
+
+[tasks.fmt]
+description = "Format all Rust code"
+run = "cargo fmt --all"
+
+[tasks.lint]
+description = "Clippy with warnings as errors"
+run = "cargo clippy --all-targets -- -D warnings"
+
+[tasks.test]
+description = "Run all tests (pass a filter after --)"
+run = "cargo test"
+
+[tasks.check]
+description = "Everything CI checks: format, lint, tests"
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --all-targets -- -D warnings",
+  "cargo test",
+]
+
+[tasks.serve]
+description = "Review a PR: mise run serve -- <pr number or url> [--repo PATH]"
+run = "cargo run --quiet -- serve"
+
+[tasks.install]
+description = "Install the `rustoscope` command into ~/.cargo/bin from this checkout"
+run = "cargo install --locked --path ."
+
+[tasks.clean-refs]
+description = "Delete the refs/rustoscope/* refs rustoscope created in a repo"
+usage = 'arg "[repo]" help="repository to clean" default="."'
+run = '''
+set -eu
+count=0
+for ref in $(git -C "${usage_repo}" for-each-ref --format='%(refname)' refs/rustoscope/); do
+  git -C "${usage_repo}" update-ref -d "$ref"
+  count=$((count + 1))
+done
+echo "removed ${count} rustoscope ref(s) from ${usage_repo}"
+'''
