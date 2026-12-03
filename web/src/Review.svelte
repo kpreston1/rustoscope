@@ -107,7 +107,8 @@
     layout(v).then(
       (p) => {
         if (!p) return;
-        layoutMs = Math.round(performance.now() - started);
+        // A reused layout (same graph) keeps the time of the real one.
+        if (p !== positions) layoutMs = Math.round(performance.now() - started);
         layoutError = null;
         positions = p;
         if (pendingCenter) {

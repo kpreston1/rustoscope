@@ -16,13 +16,17 @@ See [AGENTS.md](AGENTS.md) for development commands and how the pieces fit.
 - **What's new since a push.** The rail's *Changes* menu compares the head with an earlier commit of the PR: your last review, or any PR commit. Declarations whose code hasn't changed since then fade, the rail shows how many did change, and `j` / `k` walk only those. When you reopen a PR after new pushes, it starts on "since your last review". Old heads that were force-pushed away and garbage-collected can't be compared.
 - **Editor.** Set `RUSTOSCOPE_EDITOR` (or `serve --editor`) to a command with `{file}` and `{line}`, e.g. `zed {file}:{line}` or `idea --line {line} {file}`. Without it, `code -g` is used if VS Code is installed, otherwise the OS opens the file. The file opened is the one in your checkout, so check out the PR branch for the lines to match; the UI warns when they don't.
 
+## Performance
+
+On a synthetic 30-file Go PR (+1,800 −1,380 lines, about 1,400 declarations and 1,500 calls), a cold `rustoscope serve` loads in about 0.2 s (release build, Apple Silicon), and the graph is on screen about 0.7 s after the page opens. Panning stays smooth; zooming out to the whole graph can drop frames while hundreds of boxes appear at once. Reproduce with `mise run perf`.
+
 ## Frontend bundle size
 
 Measured with `mise run web` (Vite production build):
 
 | asset | raw | gzip |
 |---|---|---|
-| app JS (Svelte, xyflow) | 276 kB | 94 kB |
+| app JS (Svelte, xyflow) | 277 kB | 94 kB |
 | CSS | 31 kB | 6 kB |
 | layout worker (ELK) | 1.47 MB | 448 kB |
 | code panel (CodeMirror), loaded on first use | 513 kB | 181 kB |
