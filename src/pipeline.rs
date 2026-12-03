@@ -10,7 +10,8 @@ use crate::diff::{self, DEFAULT_CONTEXT, TextDiffResult};
 use crate::fetch::blob::BlobReader;
 use crate::fetch::gh::{Gh, PrRef};
 use crate::fetch::git::Git;
-use crate::model::{ChangedFile, Hunk, LoadStats, PrCommit, PrInfo, PrSnapshot};
+use crate::filter::PathFilter;
+use crate::model::{ChangedFile, ExcludedFile, Hunk, LoadStats, PrCommit, PrInfo, PrSnapshot};
 
 #[derive(Debug, Clone)]
 pub struct LoadOptions {
@@ -21,6 +22,9 @@ pub struct LoadOptions {
     pub remote: String,
     /// `gh` executable.
     pub gh: PathBuf,
+    /// Changed files matching these patterns are left out of review. They are
+    /// listed in `PrSnapshot::excluded` and never read or diffed.
+    pub exclude: PathFilter,
 }
 
 /// Base and head text of one changed file plus its hunks. Binary files and
@@ -101,7 +105,15 @@ pub fn load_pr(opts: &LoadOptions) -> Result<LoadedPr> {
 
     let mut files = Vec::with_capacity(changes.len());
     let mut contents = Vec::with_capacity(changes.len());
+    let mut excluded = Vec::new();
     for change in changes {
+        if opts.exclude.is_excluded(&change.path) {
+            excluded.push(ExcludedFile {
+                path: change.path,
+                status: change.status,
+            });
+            continue;
+        }
         let old_path = change.old_path.as_deref().unwrap_or(&change.path);
         let (old, new) = if change.submodule {
             (None, None)
@@ -180,6 +192,8 @@ pub fn load_pr(opts: &LoadOptions) -> Result<LoadedPr> {
         snapshot: PrSnapshot {
             pr,
             files,
+            excluded,
+            exclude_patterns: opts.exclude.patterns().to_vec(),
             stats: LoadStats {
                 fetched,
                 metadata_ms,
