@@ -27,12 +27,16 @@ Planned layout (directories appear as milestones land):
 AGENTS.md            this file (CLAUDE.md just imports it)
 Cargo.toml           single crate; split into a workspace only if build time hurts
 src/
-  main.rs, cli.rs    CLI entry (clap)
+  main.rs            CLI entry (clap)
+  pipeline.rs        load_pr: fetch -> diff -> parse (rayon) -> classify
+  process.rs         runs git/gh with readable errors
   fetch/             gh + git: PR metadata, fetching base/head, blob reads
   diff.rs            line diffs with `similar`
+  filter.rs          --exclude / --no-tests globs
   lang/              LanguageSupport trait + one module per language
-  extract.rs         parallel tree-sitter parsing, blob-SHA cache
-  classify.rs        node states and change reasons
+  extract.rs         tree-sitter declaration extraction for one file
+  classify.rs        base/head matching, node states and change reasons
+  model.rs           types serialised to JSON (and later to TypeScript)
   resolve.rs         heuristic, import-aware call edges
   signals.rs         review signals
   review.rs          reviewed state persisted per PR
@@ -130,4 +134,25 @@ mise installs Rust through rustup into the usual `~/.rustup` and `~/.cargo`, so 
 
 The diff is `merge-base(base_sha, head_sha)..head_sha`, matching GitHub's "Files changed" tab. `git fetch` runs only when either SHA is missing locally, so repeat opens skip the network.
 
-_(Planned entries: how to add a language, how to regenerate TypeScript types, tree-sitter query gotchas.)_
+### How to add a language
+
+1. Ask before adding its `tree-sitter-<lang>` crate (dependency rule), then `cargo add` it.
+2. Write `queries/<lang>/decls.scm` using the capture conventions documented at the top of `src/lang/mod.rs` (`@decl.<kind>`, `@name`, optional `@receiver`; `impl`/`module` are transparent prefixes).
+3. Add `src/lang/<lang>.rs` implementing `LanguageSupport`. Usually only `id`, `extensions`, `language`, `decl_query` and `return_type_field`; override `scope` if declarations should match across files (Go packages), `separator` for `::`-style names, `function_node` if functions hide inside wrappers (JS `const f = () => {}`), `is_test_scope` for inline test code.
+4. Register it in `src/lang/mod.rs` (`static`, `all()`, `by_id`) and add a `LangId` variant.
+5. Add its test-file globs to `filter::TEST_PATTERNS`.
+6. Tests: a unit test in `extract.rs` listing the declarations of a representative file, and a fixture test in `tests/nodes.rs` covering added/removed/modified/renamed. `lang::tests::all_queries_compile` catches query typos.
+
+### Tree-sitter gotchas
+
+- Look up exact node and field names in the grammar's `src/node-types.json` (in `~/.cargo/registry/src/*/tree-sitter-<lang>-*/`) before writing a query; names change between grammar versions (Go's `method_spec` became `method_elem`).
+- tree-sitter 0.27: `QueryCursor::matches` is a `StreamingIterator` (`while let Some(m) = matches.next()`, needs `use tree_sitter::StreamingIterator`) and captures are `m.captures()`.
+- One node can match several patterns (Go `type_spec` matches the struct pattern and the catch-all type pattern); `extract` keeps the most specific kind.
+- Declarations inside function bodies (closures, local helpers) are skipped on purpose; they are part of the enclosing function's body hash.
+- Signatures and bodies are whitespace-normalised before comparing, so `gofmt` realignment is not a change. Container (class/struct) bodies have member declarations cut out, so a changed method doesn't also mark its class modified.
+
+### How node matching works (`src/classify.rs`)
+
+Base and head declarations match on (scope, qualified name, kind, ordinal). Scope is the file path, or the package directory for Go, so a Go method moved between files of a package still matches (reason `Moved`). Unmatched pairs are then paired as `Renamed` (same scope, kind, container and an identical non-trivial body, unique on both sides), then as `Moved` (same qualified name in another file). Everything left is `Added`/`Removed`. A rename that also edits the body shows as removed + added; that's a known limit.
+
+_(Planned entries: how to regenerate TypeScript types.)_
