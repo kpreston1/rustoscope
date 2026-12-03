@@ -44,6 +44,10 @@ description = "Rewrite insta snapshots from current output; review them with git
 env = { INSTA_UPDATE = "always" }
 run = "cargo test"
 
+[tasks.perf]
+description = "Performance budget: cold load of a 30-file PR in a release build (RUSTOSCOPE_PERF_KEEP=1 keeps the fixture to serve)"
+run = "cargo test --release --test perf -- --ignored --nocapture"
+
 [tasks.types]
 description = "Regenerate web/src/generated TypeScript types from src/model.rs"
 run = "cargo test --lib export_bindings"
