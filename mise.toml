@@ -23,7 +23,8 @@ description = "Build a debug binary"
 run = "cargo build"
 
 [tasks.release]
-description = "Build an optimized binary at target/release/rustoscope"
+description = "Build the web UI, then an optimized binary at target/release/rustoscope"
+depends = ["web"]
 run = "cargo build --release"
 
 [tasks.fmt]
@@ -48,7 +49,8 @@ description = "Regenerate web/src/generated TypeScript types from src/model.rs"
 run = "cargo test --lib export_bindings"
 
 [tasks.check]
-description = "Everything CI checks: format, lint, tests, generated types up to date"
+description = "Everything CI checks: web typecheck and build, format, lint, tests, generated types up to date"
+depends = ["web"]
 run = [
   "cargo fmt --all --check",
   "cargo clippy --all-targets -- -D warnings",
@@ -56,6 +58,16 @@ run = [
   # cargo test rewrites web/src/generated; fail if that changed anything.
   "test -z \"$(git status --porcelain -- web/src/generated)\" || { git status --short -- web/src/generated; echo 'generated TypeScript types are stale: run mise run types and commit them' >&2; exit 1; }",
 ]
+
+[tasks.web]
+description = "Install web dependencies and build the UI into web/dist (embedded by the binary)"
+dir = "web"
+run = ["pnpm install --frozen-lockfile", "pnpm run typecheck", "pnpm run build"]
+
+[tasks.web-dev]
+description = "Vite dev server for the UI; proxies /api to `rustoscope serve --port $RUSTOSCOPE_PORT` (default 7878)"
+dir = "web"
+run = "pnpm install --frozen-lockfile && pnpm run dev"
 
 [tasks.serve]
 description = "Review a PR in the browser: mise run serve -- <pr number or url> [--repo PATH]"
@@ -67,6 +79,7 @@ run = "cargo run --quiet -- load"
 
 [tasks.install]
 description = "Install the `rustoscope` command into ~/.cargo/bin from this checkout"
+depends = ["web"]
 run = "cargo install --locked --path ."
 
 [tasks.clean-refs]
