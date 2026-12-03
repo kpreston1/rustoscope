@@ -7,11 +7,15 @@
   let {
     snapshot,
     filters = $bindable(),
+    compare = $bindable(),
     expanded,
     layoutMs,
     progress,
     done,
     savedTo,
+    lastReviewSha,
+    changedSince,
+    sinceLoading,
     onselect,
   }: {
     snapshot: PrSnapshot;
@@ -21,6 +25,11 @@
     progress: { total: number; done: number; stale: number };
     done: Set<string>;
     savedTo: string | null;
+    compare: string | null;
+    lastReviewSha: string | null;
+    /** Review-order nodes changed since `compare`, or null for the whole PR. */
+    changedSince: number | null;
+    sinceLoading: boolean;
     onselect: (id: string) => void;
   } = $props();
 
@@ -42,6 +51,13 @@
     ContractChange: "contract change",
     AddedButUnused: "added but unused",
   };
+
+  const short = (sha: string) => sha.slice(0, 7);
+  // Every PR commit but the head: "changes after this commit".
+  const earlier = $derived(snapshot.pr.commits.filter((c) => c.sha !== snapshot.pr.head_sha));
+  const compareLabel = $derived(
+    compare === lastReviewSha ? "your last review" : compare ? short(compare) : "",
+  );
 
   function expandAll() {
     for (const f of changedFiles) expanded.add(f);
@@ -70,6 +86,30 @@
       <input type="checkbox" bind:checked={filters.reviewed} />
       show reviewed
     </label>
+  </section>
+
+  <section class="compare">
+    <label for="compare"><h2>Changes</h2></label>
+    <select id="compare" bind:value={compare}>
+      <option value={null}>Whole PR (vs base)</option>
+      {#if lastReviewSha && !earlier.some((c) => c.sha === lastReviewSha)}
+        <option value={lastReviewSha}>Since your last review ({short(lastReviewSha)})</option>
+      {/if}
+      {#each [...earlier].reverse() as c (c.sha)}
+        <option value={c.sha}>
+          Since {short(c.sha)}{c.sha === lastReviewSha ? " (your last review)" : ""} · {c.headline}
+        </option>
+      {/each}
+    </select>
+    {#if compare}
+      <p class="since-line">
+        {#if sinceLoading}
+          Comparing…
+        {:else if changedSince !== null}
+          <strong>{changedSince}</strong> changed since {compareLabel}; the rest is faded.
+        {/if}
+      </p>
+    {/if}
   </section>
 
   <section>

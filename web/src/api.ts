@@ -1,6 +1,7 @@
 // Talks to the local rustoscope server. The CLI opens the page with
 // `?token=`; it is kept in sessionStorage (per tab, per origin, and the port
 // changes every run) and stripped from the address bar.
+import type { ChangedSince } from "./generated/ChangedSince";
 import type { FileDiff } from "./generated/FileDiff";
 import type { OpenRequest } from "./generated/OpenRequest";
 import type { OpenResult } from "./generated/OpenResult";
@@ -85,3 +86,6 @@ export const setReviewed = (nodes: string[], reviewed: boolean) =>
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ nodes, reviewed }),
   });
+
+export const loadSince = (sha: string) =>
+  get<ChangedSince>(`/api/since?sha=${encodeURIComponent(sha)}`);
