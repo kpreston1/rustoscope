@@ -61,7 +61,7 @@ Rustoscope reads syntax, not types. What it gets wrong, roughly in order of how 
 - **Renames:** a declaration renamed *and* edited in the same PR shows as removed plus added. A rename with an identical body is detected.
 - **"Added but unused"** uses an identifier scan, so a name that appears anywhere (a string, a comment, a different variable) counts as used.
 - **Interdiff:** compares only files the PR changes overall; old heads that were force-pushed away and garbage-collected can't be compared.
-- **Big graphs:** layout stacks file groups vertically, so large PRs produce a tall graph; zooming out to all of it can drop frames.
+- **Big graphs:** unconnected parts are packed side by side to fit the screen, but within one connected part ELK's layered layout can still run long. Zooming out to the whole graph can drop frames.
 - **Open in editor** opens your checkout's copy of the file, so line numbers match only when the PR branch is checked out (the UI warns).
 
 ## Performance
