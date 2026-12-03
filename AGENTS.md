@@ -43,6 +43,7 @@ src/
   resolve.rs         heuristic, import-aware call edges
   signals.rs         review signals
   review.rs          reviewed state persisted per PR
+  interdiff.rs       nodes changed since an earlier commit of the PR
   server.rs          axum JSON API + embedded frontend assets (web/dist)
   editor.rs          open a file at a line in the reviewer's editor
 queries/<lang>/      tree-sitter query files (decls.scm, calls.scm, imports.scm)
@@ -245,3 +246,11 @@ The server binds `127.0.0.1` on a random port. Each run creates a 128-bit token,
   - `j`/`k` skip reviewed nodes until every node is reviewed.
   - The rail shows progress over the same set `j`/`k` walk: signals plus changed declarations, excluding fields and context callers.
 - **Tests.** Pass `ServeOptions { data_dir: Some(tempdir), .. }`. `ServeOptions::default()` keeps marks in memory.
+
+### Interdiff (`src/interdiff.rs`, `GET /api/since?sha=`)
+
+- **How.** Reads the PR's changed files at the earlier commit and runs `classify::build_nodes` with that commit as the base and the head as the head. Node ids follow the head side, so non-`Unchanged` results are graph node ids. No extra history model was needed.
+- **Inputs.** Only hex ids are accepted (no `HEAD~1`, no branch names). A commit missing locally answers `available: false`; old heads survive in the object store until `git gc` prunes them after a force-push. Answers are cached per commit; misses are not.
+- **Limits.** Files the PR doesn't change overall are not compared. A file renamed after the earlier commit is found by its base path; a declaration renamed in between shows as changed.
+- **UI.** The rail's *Changes* select holds the compare commit (`null` = whole PR). It starts on the head of the newest review mark when that isn't the current head. Unchanged-since nodes get the `old` class (faded); a type counts as changed if a folded field did. `j`/`k` walk the review order narrowed to changed nodes.
+- **Testing two pushes.** In a `PrFixture` head closure, commit once with `common::git(work, ...)` and record `rev-parse HEAD`, then edit again; the fixture commits the rest as the head.
