@@ -11,7 +11,8 @@
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use axum::Json;
@@ -27,8 +28,9 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use crate::model::{OpenRequest, OpenResult, Side};
+use crate::model::{OpenRequest, OpenResult, ReviewUpdate, Side};
 use crate::pipeline::LoadedPr;
+use crate::review::ReviewStore;
 
 pub const TOKEN_HEADER: &str = "x-rustoscope-token";
 
@@ -46,6 +48,7 @@ struct AppState {
     token: String,
     port: u16,
     editor: Option<String>,
+    review: Mutex<ReviewStore>,
 }
 
 /// How to serve.
@@ -55,6 +58,8 @@ pub struct ServeOptions {
     pub port: u16,
     /// Editor command template for "open in editor" (see `editor`).
     pub editor: Option<String>,
+    /// Where review marks are saved; `None` keeps them in memory only.
+    pub data_dir: Option<PathBuf>,
 }
 
 /// A running server.
@@ -89,12 +94,17 @@ pub async fn start(loaded: LoadedPr, opts: ServeOptions) -> Result<Running> {
     let addr = listener.local_addr()?;
     let token = new_token();
     let graph_json = serde_json::to_vec(&loaded.snapshot).context("serializing the PR graph")?;
+    let review = match &opts.data_dir {
+        Some(dir) => ReviewStore::open(dir, &loaded.snapshot.pr).context("loading review marks")?,
+        None => ReviewStore::in_memory(),
+    };
     let state = Arc::new(AppState {
         loaded,
         graph_json,
         token: token.clone(),
         port: addr.port(),
         editor: opts.editor,
+        review: Mutex::new(review),
     });
     let app = router(state);
     let handle = tokio::spawn(async move {
@@ -117,6 +127,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/source", get(source))
         .route("/diff", get(diff))
         .route("/open", post(open_in_editor))
+        .route("/review", get(review_state).post(update_review))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .nest("/api", api)
@@ -246,6 +257,47 @@ async fn open_in_editor(
         Ok(command) => {
             json(serde_json::to_vec(&OpenResult { command, warning }).unwrap_or_default())
         }
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+fn review_json(state: &AppState, store: &ReviewStore) -> Response {
+    json(serde_json::to_vec(&store.state(&state.loaded.snapshot.nodes)).unwrap_or_default())
+}
+
+async fn review_state(State(state): State<Arc<AppState>>) -> Response {
+    match state.review.lock() {
+        Ok(store) => review_json(&state, &store),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "review store unavailable",
+        ),
+    }
+}
+
+/// Marks or unmarks nodes. Unknown ids are rejected so a stale page can't
+/// write marks for nodes that don't exist.
+async fn update_review(
+    State(state): State<Arc<AppState>>,
+    Json(update): Json<ReviewUpdate>,
+) -> Response {
+    let nodes = &state.loaded.snapshot.nodes;
+    let mut picked = Vec::with_capacity(update.nodes.len());
+    for id in &update.nodes {
+        match nodes.iter().find(|n| &n.id == id) {
+            Some(n) => picked.push(n),
+            None => return error(StatusCode::NOT_FOUND, format!("unknown node {id}")),
+        }
+    }
+    let Ok(mut store) = state.review.lock() else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "review store unavailable",
+        );
+    };
+    let head = &state.loaded.snapshot.pr.head_sha;
+    match store.set(&picked, update.reviewed, head) {
+        Ok(()) => review_json(&state, &store),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

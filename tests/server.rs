@@ -8,8 +8,8 @@ use std::net::{SocketAddr, TcpStream};
 use common::PrFixture;
 use rustoscope::fetch::gh::PrRef;
 use rustoscope::filter::PathFilter;
-use rustoscope::model::OpenResult;
 use rustoscope::model::{FileDiff, PrSnapshot, Side, SourceText};
+use rustoscope::model::{OpenResult, ReviewState};
 use rustoscope::pipeline::{LoadOptions, load_pr};
 use rustoscope::server::{self, ServeOptions, TOKEN_HEADER};
 
@@ -219,6 +219,7 @@ fn open_runs_the_editor_only_for_review_files() {
     let options = ServeOptions {
         port: 0,
         editor: Some(format!("{} --goto {{file}}:{{line}}", script.display())),
+        data_dir: None,
     };
     let running = runtime.block_on(server::start(loaded, options)).unwrap();
     let (addr, token) = (running.addr, running.token.clone());
@@ -255,5 +256,72 @@ fn open_runs_the_editor_only_for_review_files() {
     assert!(args.starts_with("--goto "), "{args}");
     assert!(args.trim_end().ends_with("pkg/a.go:3"), "{args}");
 
+    running.handle.abort();
+}
+
+#[test]
+fn review_marks_survive_a_restart() {
+    let fixture = PrFixture::new(
+        33,
+        &[("pkg/a.go", b"package pkg\n\nfunc A() int { return 1 }\n")],
+        |work| {
+            common::write(
+                work,
+                "pkg/a.go",
+                "package pkg\n\nfunc A() int { return 2 }\n\nfunc B() int { return A() }\n",
+            )
+        },
+    );
+    let load = || {
+        load_pr(&LoadOptions {
+            repo: fixture.clone.clone(),
+            pr: PrRef::Number(fixture.number),
+            remote: "origin".into(),
+            gh: fixture.fake_gh(None),
+            exclude: PathFilter::default(),
+            skip_test_code: false,
+        })
+        .unwrap()
+    };
+    let data = tempfile::tempdir().unwrap();
+    let options = || ServeOptions {
+        data_dir: Some(data.path().to_path_buf()),
+        ..ServeOptions::default()
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    let loaded = load();
+    let ids: Vec<String> = loaded.snapshot.nodes.iter().map(|n| n.id.clone()).collect();
+    assert_eq!(ids.len(), 2, "A and B");
+    let running = runtime.block_on(server::start(loaded, options())).unwrap();
+    let (addr, token) = (running.addr, running.token.clone());
+
+    let empty: ReviewState =
+        serde_json::from_str(&get(addr, "/api/review", None, Some(&token)).body).unwrap();
+    assert!(empty.marks.is_empty());
+    assert!(empty.saved_to.is_some());
+
+    let unknown = post_json(
+        addr,
+        "/api/review",
+        &token,
+        r#"{"nodes":["nope"],"reviewed":true}"#,
+    );
+    assert_eq!(unknown.status, 404);
+
+    let body = format!(r#"{{"nodes":["{}","{}"],"reviewed":true}}"#, ids[0], ids[1]);
+    let marked = post_json(addr, "/api/review", &token, &body);
+    assert_eq!(marked.status, 200, "{}", marked.body);
+    let unmark = format!(r#"{{"nodes":["{}"],"reviewed":false}}"#, ids[1]);
+    post_json(addr, "/api/review", &token, &unmark);
+    running.handle.abort();
+
+    // A new server for the same PR sees the remaining mark, not stale.
+    let running = runtime.block_on(server::start(load(), options())).unwrap();
+    let reply = get(running.addr, "/api/review", None, Some(&running.token));
+    let state: ReviewState = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(state.marks.len(), 1);
+    assert_eq!(state.marks[0].node, ids[0]);
+    assert!(!state.marks[0].stale);
     running.handle.abort();
 }

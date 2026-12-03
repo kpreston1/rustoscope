@@ -15,5 +15,6 @@ pub mod model;
 pub mod pipeline;
 pub mod process;
 pub mod resolve;
+pub mod review;
 pub mod server;
 pub mod signals;
